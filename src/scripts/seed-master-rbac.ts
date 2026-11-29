@@ -55,6 +55,7 @@ export const RBAC_ACTIONS: SeedAction[] = [
       { code: 'pedidos.anular', name: 'Anular pedidos', description: 'Anular un pedido completo sin comprobante emitido (con comprobante se anula desde Documentos).', order: 9 },
       { code: 'pedidos.cambiar_forma_pago', name: 'Cambiar forma de pago de ventas cobradas', description: 'Cambiar el medio de pago de una venta ya cobrada (desde Facturación). Si el turno donde se cobró ya cerró, además pide la contraseña de un supervisor.', order: 10 },
       { code: 'pedidos.cortesia', name: 'Dar cortesías', description: 'Registrar un pedido completo o productos sueltos como cortesía (sin cobro). Pide motivo del catálogo y la contraseña de un supervisor.', order: 11 },
+      { code: 'pedidos.descuento', name: 'Aplicar descuentos', description: 'Aplicar un descuento del catálogo al pedido. Pide motivo y la contraseña de un supervisor, salvo quien puede aplicarlos sin ella.', order: 12 },
     ],
   },
   {
@@ -204,6 +205,8 @@ export const RBAC_ACTIONS: SeedAction[] = [
       { code: 'seguridad.anular_sin_contrasena', name: 'Anular sin contraseña de supervisor', description: 'Anula comprobantes, pedidos y productos sin escribir contraseña aunque la caja la exija (gerente o cajero de confianza).', order: 6 },
       { code: 'seguridad.autorizar_cortesia', name: 'Autorizar cortesías', description: 'Su contraseña autoriza dar una cortesía (pedido completo o producto).', order: 7 },
       { code: 'seguridad.cortesia_sin_contrasena', name: 'Dar cortesías sin contraseña de supervisor', description: 'Registra cortesías sin escribir la contraseña de un supervisor (gerente).', order: 8 },
+      { code: 'seguridad.autorizar_descuento', name: 'Autorizar descuentos', description: 'Su contraseña autoriza aplicar un descuento al pedido.', order: 9 },
+      { code: 'seguridad.descuento_sin_contrasena', name: 'Aplicar descuentos sin contraseña de supervisor', description: 'Aplica descuentos sin escribir la contraseña de un supervisor (gerente).', order: 10 },
     ],
   },
 ];
@@ -242,6 +245,7 @@ export const RBAC_ROLES: SeedRole[] = [
       'pedidos.mover_mesa',
       'pedidos.cambiar_forma_pago',
       'pedidos.cortesia',
+      'pedidos.descuento',
       'caja.ver_sesiones',
       'caja.abrir_sesion',
       'caja.cerrar_sesion',

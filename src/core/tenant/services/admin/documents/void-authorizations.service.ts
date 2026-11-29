@@ -6,13 +6,13 @@ import { writeAuditLog } from '../warehouse/shared/audit.service';
 import type { AuditActor } from '../warehouse/types';
 import { authorizeByPassword } from './security-auth.service';
 
-// Autorización remota de anulaciones (pedido, producto enviado o comprobante) y de cortesías
-// (pedido completo o un producto) por WhatsApp.
+// Autorización remota de anulaciones (pedido, producto enviado o comprobante), cortesías
+// (pedido o producto) y descuentos del pedido por WhatsApp.
 // Mismo modelo que el cierre de turno (cash-terminals.service): el token del enlace y el código
 // solo se guardan como hash SHA-256 y se muestran una única vez. El código vale para esa anulación
 // y para quien la pidió.
 
-export type VoidType = 'order' | 'item' | 'document' | 'courtesy';
+export type VoidType = 'order' | 'item' | 'document' | 'courtesy' | 'discount';
 
 export interface VoidTarget {
   type: VoidType;
@@ -30,6 +30,7 @@ export const VOID_APPROVER_PERMISSION: Record<VoidType, string> = {
   item: 'seguridad.autorizar_eliminar_producto',
   document: 'seguridad.autorizar_anular_documento',
   courtesy: 'seguridad.autorizar_cortesia',
+  discount: 'seguridad.autorizar_descuento',
 };
 
 const sha256 = (value: string) => createHash('sha256').update(value.trim()).digest('hex');
@@ -165,8 +166,9 @@ export async function approveVoidRequest(requestToken: string, password: string,
       .set({ failedAttempts: failed, status: failed >= MAX_FAILED_ATTEMPTS ? 'locked' : 'pending' })
       .where(eq(voidAuthorizations.id, req.id));
     const left = MAX_FAILED_ATTEMPTS - failed;
+    const whatAuth = req.type === 'courtesy' ? 'cortesías' : req.type === 'discount' ? 'descuentos' : 'anulaciones';
     throw new VoidAuthorizationError(
-      left > 0 ? `Contraseña incorrecta o sin permiso para autorizar ${req.type === 'courtesy' ? 'cortesías' : 'anulaciones'}. Te quedan ${left} intento(s).` : 'Contraseña incorrecta. La solicitud se bloqueó; hay que pedir una nueva.',
+      left > 0 ? `Contraseña incorrecta o sin permiso para autorizar ${whatAuth}. Te quedan ${left} intento(s).` : 'Contraseña incorrecta. La solicitud se bloqueó; hay que pedir una nueva.',
       left > 0 ? 403 : 423,
     );
   }
@@ -186,7 +188,9 @@ export async function approveVoidRequest(requestToken: string, password: string,
     : `del pedido ${s.orderNumber ?? req.orderId}`;
   const action = req.type === 'courtesy'
     ? `Cortesía remota ${s.productName ? `de ${s.productName} ` : ''}del pedido ${s.orderNumber ?? req.orderId}`
-    : `Anulación remota ${what}`;
+    : req.type === 'discount'
+      ? `Descuento remoto del pedido ${s.orderNumber ?? req.orderId}`
+      : `Anulación remota ${what}`;
   await writeAuditLog({
     tableName: 'void_authorizations',
     operation: 'UPDATE',
@@ -214,7 +218,7 @@ async function consumeVoidCode(target: VoidTarget, code: string, requesterId: nu
     ? eq(voidAuthorizations.documentId, target.documentId ?? -1)
     : target.type === 'item' || (target.type === 'courtesy' && target.orderItemId)
       ? and(eq(voidAuthorizations.orderId, target.orderId ?? ''), eq(voidAuthorizations.orderItemId, target.orderItemId ?? -1))
-      : target.type === 'courtesy'
+      : target.type === 'courtesy' || target.type === 'discount'
         ? and(eq(voidAuthorizations.orderId, target.orderId ?? ''), isNull(voidAuthorizations.orderItemId))
         : eq(voidAuthorizations.orderId, target.orderId ?? '');
   const [req] = await db

@@ -5,12 +5,17 @@ import { toNum, roundMoney } from '../warehouse/shared/numbers';
 import { resolveLineTaxes, type TaxConfig, type TaxSnapshotEntry } from '../../shared/taxes.service';
 import { recalcOrderTotals } from '../config-local/waiter-order.service';
 import { clearOrderDiscount } from './order-discount-clear';
+import { authorizeVoid } from './void-authorizations.service';
 import type { AuditActor } from '../warehouse/types';
 
 export interface ApplyDiscountInput {
   reasonId: number;
   // Solo para motivos en modo 'manual': importe a descontar (S/)
   manualAmount?: number;
+  password?: string;
+  /** Código de 6 dígitos que el supervisor aprobó por WhatsApp (void_authorizations, tipo discount) */
+  authCode?: string;
+  skipPassword?: boolean;
 }
 
 const r2 = (n: number) => roundMoney(n, 2);
@@ -26,12 +31,30 @@ async function loadDiscountableOrder(db: ReturnType<typeof getTenantDb>, orderId
   return order;
 }
 
+// Contraseña de un supervisor (seguridad.autorizar_descuento) o el código de WhatsApp de ese
+// descuento pedido por el mismo usuario; el código se consume al usarlo.
+async function authorizeDiscount(
+  input: ApplyDiscountInput,
+  orderId: string,
+  requesterId: number | undefined,
+): Promise<number | null> {
+  if (input.skipPassword) return null;
+  const authorizedById = await authorizeVoid(
+    { type: 'discount', orderId },
+    { password: input.password, authCode: input.authCode ?? input.password },
+    requesterId,
+  );
+  if (!authorizedById) throw new Error('Contraseña de autorización inválida o código vencido o ya usado');
+  return authorizedById;
+}
+
 /**
  * Aplica un descuento del catálogo (reasons type='discount') al pedido completo.
  * El importe se reparte entre las líneas en proporción a su importe y se recalculan los
  * impuestos de cada línea: así el comprobante (y SUNAT) recibe precios ya descontados con
  * el IGV correcto, sin cambios en el facturador. Reemplaza un descuento previo.
  * El delivery no se descuenta.
+ * Si el porcentaje o el monto supera el tope del motivo, se descuenta el tope.
  */
 export async function applyOrderDiscount(orderId: string, input: ApplyDiscountInput, actor?: AuditActor) {
   const db = getTenantDb();
@@ -40,6 +63,8 @@ export async function applyOrderDiscount(orderId: string, input: ApplyDiscountIn
   const [reason] = await db.select().from(reasons)
     .where(and(eq(reasons.id, input.reasonId), eq(reasons.branchId, order.branchId), eq(reasons.type, 'discount')));
   if (!reason || !reason.isActive) throw new Error('Motivo de descuento inválido o inactivo');
+
+  await authorizeDiscount(input, orderId, actor?.userId);
 
   return db.transaction(async (tx) => {
     // Partir siempre de los importes sin descuento (reemplaza el descuento anterior)
@@ -65,8 +90,9 @@ export async function applyOrderDiscount(orderId: string, input: ApplyDiscountIn
     }
     if (amount <= 0) throw new Error('El descuento debe ser mayor a 0');
     if (reason.maxAmount != null && amount > toNum(reason.maxAmount)) {
-      throw new Error(`El descuento (S/ ${amount.toFixed(2)}) supera el tope del motivo (S/ ${toNum(reason.maxAmount).toFixed(2)})`);
+      amount = r2(toNum(reason.maxAmount));
     }
+    if (amount <= 0) throw new Error('El descuento debe ser mayor a 0');
     if (amount >= gross) throw new Error(`El descuento debe ser menor al subtotal (S/ ${gross.toFixed(2)})`);
 
     // Prorrateo: cada línea en proporción a su importe; la línea mayor absorbe el redondeo

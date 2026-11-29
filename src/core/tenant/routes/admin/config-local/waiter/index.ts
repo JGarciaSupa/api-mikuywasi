@@ -38,8 +38,9 @@ routes.patch('/orders/:id/status', updateWaiterOrderStatusController);
 routes.patch('/orders/:id/payment-status', updateWaiterOrderPaymentStatusController);
 routes.get('/orders/:id/payments', listOrderPaymentsController);
 routes.post('/orders/:id/payments', auditForeignOrder('Cobro', orderIdFromParam('id')), validateMultiPayment, payOrderWithMultiplePaymentsController);
-routes.post('/orders/:id/discount', requirePermission('pedidos', 'pedidos.cambiar_estado_pago'), validateApplyDiscount, applyOrderDiscountController);
-routes.delete('/orders/:id/discount', requirePermission('pedidos', 'pedidos.cambiar_estado_pago'), removeOrderDiscountController);
+const canGiveDiscount = requirePermission('pedidos', 'pedidos.descuento');
+routes.post('/orders/:id/discount', canGiveDiscount, validateApplyDiscount, applyOrderDiscountController);
+routes.delete('/orders/:id/discount', canGiveDiscount, removeOrderDiscountController);
 // Cortesías (motivo del catálogo + contraseña de supervisor, salvo seguridad.cortesia_sin_contrasena)
 const canGiveCourtesy = requirePermission('pedidos', 'pedidos.cortesia');
 routes.post('/orders/:id/courtesy', canGiveCourtesy, validateCourtesy, giveOrderCourtesyController);
