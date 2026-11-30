@@ -35,6 +35,7 @@ import { type TaxConfig, type TaxSnapshotEntry, DEFAULT_BRANCH_TAXES, aggregateT
 import { buildSunatCargos, buildSunatDetalle, buildSunatTotales } from './sunat-payload';
 import { masterDb } from '../../../../../db';
 import { countries, identityDocumentTypes } from '../../../../../db/master/schema';
+import { orderCodeSql, orderCodeWithSplit } from '../../shared/order-code.service';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -1100,7 +1101,8 @@ export async function listDocuments(filters: ListDocumentsFilters) {
   const baseQuery = db
     .select({
       ...getTableColumns(billingDocuments),
-      orderTrackingCode: orders.trackingCode,
+      // Cuenta dividida: #20260090-1, -2… (sufijo fijo por cuenta)
+      orderTrackingCode: orderCodeSql(orders.trackingCode, billingDocuments.orderId, billingDocuments.splitId),
       paidSessionId: paidSessionIdSql,
     })
     .from(billingDocuments)
@@ -1645,10 +1647,20 @@ export async function getDocumentReceipt(id: number, userId?: number) {
     .from(orders)
     .where(eq(orders.id, doc.orderId));
 
-  if (orderDiscount?.trackingCode) {
+  // Cuenta dividida: el comprobante muestra el pedido con el sufijo de su cuenta (#20260090-1)
+  let receiptOrderCode = orderDiscount?.trackingCode ?? null;
+  if (receiptOrderCode && doc.splitId != null) {
+    const [seq] = await db
+      .select({ n: count() })
+      .from(orderSplits)
+      .where(and(eq(orderSplits.orderId, doc.orderId), lte(orderSplits.id, doc.splitId)));
+    receiptOrderCode = orderCodeWithSplit(receiptOrderCode, seq?.n ?? null);
+  }
+
+  if (receiptOrderCode) {
     finalDoc = {
       ...finalDoc,
-      orderTrackingCode: orderDiscount.trackingCode,
+      orderTrackingCode: receiptOrderCode,
     };
   }
 
@@ -1694,7 +1706,7 @@ export async function getDocumentReceipt(id: number, userId?: number) {
       buyerDocLabel,
       discountAmount: orderDiscount?.discountAmount ?? '0.00',
       discountMotivo: orderDiscount?.discountMotivo ?? null,
-      orderTrackingCode: orderDiscount?.trackingCode ?? null,
+      orderTrackingCode: receiptOrderCode,
       // Cortesía: imprimir el valor de referencia de los productos (activación de la caja)
       printValuedCourtesies: !!effectiveActivations['print_valued_courtesies'],
     },

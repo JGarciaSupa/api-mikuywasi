@@ -5,6 +5,7 @@ import {
 } from '../../../../../db/tenant/schema';
 import { eq, and, ne, inArray, asc, gte, lte } from 'drizzle-orm';
 import { getTenantDb } from '../../../../../utils/tenant-context';
+import { orderCodeSql } from '../../shared/order-code.service';
 
 // ─── Liquidación de cajero (por turno) ──────────────────────────────────────
 // Solo lectura. Arma, a partir del libro de caja (cash_movements, valores congelados al cobrar)
@@ -84,7 +85,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
 
   // Libro de caja del turno
   const movements = await db
-    .select({ movement: cashMovements, trackingCode: orders.trackingCode, orderTotal: orders.total, orderSessionId: orders.cashSessionId })
+    .select({ movement: cashMovements, trackingCode: orderCodeSql(orders.trackingCode, cashMovements.orderId, cashMovements.splitId), orderTotal: orders.total, orderSessionId: orders.cashSessionId })
     .from(cashMovements)
     .leftJoin(orders, eq(cashMovements.orderId, orders.id))
     .where(eq(cashMovements.sessionId, sessionId))
@@ -103,7 +104,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
 
   const docs: (Document & { trackingCode: string | null; orderSessionId: number | null })[] = orderIds.length
     ? await db
-      .select({ doc: billingDocuments, trackingCode: orders.trackingCode, orderSessionId: orders.cashSessionId })
+      .select({ doc: billingDocuments, trackingCode: orderCodeSql(orders.trackingCode, billingDocuments.orderId, billingDocuments.splitId), orderSessionId: orders.cashSessionId })
       .from(billingDocuments)
       .innerJoin(orders, eq(billingDocuments.orderId, orders.id))
       .where(and(inArray(billingDocuments.orderId, orderIds), ne(billingDocuments.documentType, 'nota_de_credito'), ne(billingDocuments.documentType, 'cortesia')))
@@ -114,7 +115,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
   // Notas de crédito emitidas durante el turno con una serie de su caja
   const creditNoteDocs: typeof docs = session.registerId != null && session.openedAt
     ? await db
-      .select({ doc: billingDocuments, trackingCode: orders.trackingCode, orderSessionId: orders.cashSessionId })
+      .select({ doc: billingDocuments, trackingCode: orderCodeSql(orders.trackingCode, billingDocuments.orderId, billingDocuments.splitId), orderSessionId: orders.cashSessionId })
       .from(billingDocuments)
       .innerJoin(cashRegisterDocumentSeries, eq(billingDocuments.seriesId, cashRegisterDocumentSeries.id))
       .leftJoin(orders, eq(billingDocuments.orderId, orders.id))

@@ -1,6 +1,7 @@
 import { cashSessions, cashMovements, cashRegisters, users, orders, orderItems, ordersItemsDeleted, reasons } from '../../../../../db/tenant/schema';
 import { eq, and, ne, desc, asc, sql, count, gte, lte, isNull, isNotNull } from 'drizzle-orm';
 import { getTenantDb } from '../../../../../utils/tenant-context';
+import { orderCodeSql, movementDocumentSql } from '../../shared/order-code.service';
 
 const toNum = (value: unknown) => {
   const num = Number(value ?? 0);
@@ -337,6 +338,13 @@ export const getCashReportMovements = async (
       isCash: cashMovements.isCash,
       orderId: cashMovements.orderId,
       orderTrackingCode: orders.trackingCode,
+      // Para los tickets: cuenta dividida, propina, marca de reverso, código con sufijo y comprobante
+      splitId: cashMovements.splitId,
+      tipAmount: cashMovements.tipAmount,
+      reference: cashMovements.reference,
+      orderCode: orderCodeSql(orders.trackingCode, cashMovements.orderId, cashMovements.splitId),
+      documentNumber: movementDocumentSql('document_number', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt),
+      documentType: movementDocumentSql('document_type', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt),
       createdBy: cashMovements.createdBy,
       // manual_expense | manual_income | sale | reversal | refund | payment_change | withdrawal | deposit
       kind: movementKindExpr,
@@ -466,9 +474,11 @@ export const getCashReportProduction = async (filters: CashReportFilters) => {
     .select({
       productName: orderItems.productName,
       quantity: quantityExpr,
-      // Paloteo de PRODUCCIÓN: lo que salió de cocina/barra a su valor de venta real. Una línea en
-      // cortesía tiene total 0 (no es venta) pero su valor queda en courtesy_amount: se usa ese.
-      total: sql<string>`COALESCE(SUM(CASE WHEN ${orderItems.isCourtesy} THEN CAST(${orderItems.courtesyAmount} AS DECIMAL) ELSE CAST(${orderItems.totalPrice} AS DECIMAL) END), 0)`,
+      // Paloteo de PRODUCCIÓN: lo que salió de cocina/barra a PRECIO DE CARTA. Los descuentos y
+      // las cortesías afectan a la venta, no a la producción:
+      // - cortesía: total 0, su valor queda en courtesy_amount;
+      // - descuento del pedido: se reparte en total_price y lo descontado queda en discount_amount.
+      total: sql<string>`COALESCE(SUM(CASE WHEN ${orderItems.isCourtesy} THEN CAST(${orderItems.courtesyAmount} AS DECIMAL) ELSE CAST(${orderItems.totalPrice} AS DECIMAL) + CAST(${orderItems.discountAmount} AS DECIMAL) END), 0)`,
     })
     .from(orderItems)
     .innerJoin(orders, eq(orderItems.orderId, orders.id))

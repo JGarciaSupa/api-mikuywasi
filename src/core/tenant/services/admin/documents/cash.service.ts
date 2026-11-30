@@ -13,6 +13,7 @@ import { getCashOperationContext } from '../../../../../utils/cash-operation-con
 import { buildPermissionsForUser } from '../users/rbac.service';
 import { geoAuditFields, MAX_CASH_ACCURACY_M, type GeoInput } from '../../../../../utils/geo';
 import { resolveForRegister } from '../config-local/activation.service';
+import { orderCodeSql, movementDocumentSql } from '../../shared/order-code.service';
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -388,6 +389,10 @@ export async function getCashSessionById(id: number) {
       orderTrackingCode: orders.trackingCode,
       // Categoría del ingreso/egreso manual (para el comprobante firmado y el ticket de cierre)
       reasonName: reasons.description,
+      // Código con sufijo de cuenta dividida (#20260090-1) y comprobante del cobro
+      orderCode: orderCodeSql(orders.trackingCode, cashMovements.orderId, cashMovements.splitId),
+      documentNumber: movementDocumentSql('document_number', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt),
+      documentType: movementDocumentSql('document_type', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt),
     })
     .from(cashMovements)
     .leftJoin(orders, eq(cashMovements.orderId, orders.id))
@@ -398,7 +403,15 @@ export async function getCashSessionById(id: number) {
   // Libro de caja (ledger): se usan los valores CONGELADOS del movimiento
   // (monto/método tal como se registraron al cobrar). orderTotal va solo como
   // referencia informativa; cambios posteriores al pedido NO alteran el arqueo.
-  const movements = rows.map((r) => ({ ...r.movement, orderTotal: r.orderTotal, orderTrackingCode: r.orderTrackingCode, reasonName: r.reasonName }));
+  const movements = rows.map((r) => ({
+    ...r.movement,
+    orderTotal: r.orderTotal,
+    orderTrackingCode: r.orderTrackingCode,
+    reasonName: r.reasonName,
+    orderCode: r.orderCode,
+    documentNumber: r.documentNumber,
+    documentType: r.documentType,
+  }));
 
   // Ventas GENERADAS por esta sesión: ingresos de órdenes donde el usuario de
   // esta sesión fue quien creó el pedido (orders.cashSessionId = id).

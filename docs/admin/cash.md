@@ -202,3 +202,15 @@ Filtro opcional `sessionId` (turno puntual) en **todos** los reportes de `/cash/
   sigue abierto; si ya cerró, en el turno abierto de quien anula en esa sucursal.
 - Al volver a cobrar el pedido, el nuevo ingreso **sí** se registra (antes se omitía porque ya existía uno, aunque revertido).
 - Un pedido puede anularse y cobrarse varias veces: los reversos se emparejan con los ingresos por orden.
+
+
+## Comprobante y código de pedido en los movimientos (tickets)
+
+`GET /cash/sessions/:id` (movements) y `GET /cash/reports/movements` devuelven además:
+- `orderCode`: código del pedido con sufijo de cuenta dividida (`20260090-1`, `-2`… por orden de creación de las cuentas; sin dividir, el tracking code). Mismo código en el comprobante impreso (`meta.orderTrackingCode`), la liquidación y el listado de Facturación.
+- `documentNumber` / `documentType`: comprobante de venta del cobro (mismo pedido/cuenta, emitido más cerca del cobro).
+- Reporte de movimientos: también `splitId`, `tipAmount` y `reference` (reversos = `reverso`).
+
+## Paloteo de producción a precio de carta
+
+`GET /cash/reports/production` valora cada línea a precio de carta: las cortesías por `courtesy_amount` y las líneas con descuento del pedido por `total_price + discount_amount`. Descuentos y cortesías solo afectan a la venta.
