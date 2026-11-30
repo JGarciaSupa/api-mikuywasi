@@ -13,6 +13,7 @@ import { COURTESY_RECEIPT_CODE } from './billing-series.service';
 import { resolveEmisor } from './billing.service';
 import { writeAuditLog } from '../warehouse/shared/audit.service';
 import { recalcSplitTotals, syncOrderPaymentStatus } from './order-splits.service';
+import { orderCodeSql } from '../../shared/order-code.service';
 import type { AuditActor } from '../warehouse/types';
 
 // Cortesías (motivos del catálogo reasons type='courtesy'):
@@ -520,7 +521,8 @@ export interface SessionCourtesyRow {
 export async function getSessionCourtesies(sessionId: number): Promise<{ count: number; amount: number; rows: SessionCourtesyRow[] }> {
   const db = getTenantDb();
   const rows = await db
-    .select({ doc: billingDocuments, trackingCode: orders.trackingCode })
+    // Código con sufijo de cuenta (#20260096-2) en el CT de una cuenta dividida
+    .select({ doc: billingDocuments, trackingCode: orderCodeSql(orders.trackingCode, billingDocuments.orderId, billingDocuments.splitId) })
     .from(billingDocuments)
     .innerJoin(orders, eq(billingDocuments.orderId, orders.id))
     .where(and(eq(billingDocuments.documentType, 'cortesia'), eq(orders.collectedSessionId, sessionId)))
