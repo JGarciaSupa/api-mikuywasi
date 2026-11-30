@@ -74,6 +74,17 @@ const movementConditions = (f: CashReportFilters) => {
 const sessionParticipantNamesSql = () =>
   sql<string | null>`(SELECT string_agg(pu.name, ', ' ORDER BY csp.joined_at) FROM cash_session_participants csp JOIN users pu ON pu.id = csp.user_id WHERE csp.session_id = ${cashSessions.id})`;
 
+/**
+ * Reversos (anulación de comprobante) del turno. El libro de caja guarda el cobro original como
+ * ingreso y su reverso como egreso; para informar ventas y egresos reales se restan de ambos.
+ */
+const sessionReversalsSql = () =>
+  sql<string>`(SELECT COALESCE(SUM(CAST(r.amount AS DECIMAL)), 0) FROM cash_movements r
+    WHERE r.session_id = ${cashSessions.id} AND r.movement_type = 'expense' AND r.reference = 'reverso'
+      -- solo si el cobro revertido es de este mismo turno (el de un turno ya cerrado sí es egreso aquí)
+      AND EXISTS (SELECT 1 FROM cash_movements i WHERE i.session_id = r.session_id AND i.movement_type = 'income'
+        AND i.order_id IS NOT DISTINCT FROM r.order_id AND i.split_id IS NOT DISTINCT FROM r.split_id))`;
+
 /** Propinas del turno (ya incluidas en los ingresos), sin los cobros revertidos */
 const sessionTipsSql = () =>
   sql<string>`(SELECT COALESCE(SUM(m.tip_amount), 0) FROM cash_movements m WHERE m.session_id = ${cashSessions.id} AND m.movement_type = 'income'
@@ -190,7 +201,8 @@ export const getCashReportSummary = async (filters: CashReportFilters) => {
     .select({
       label: cashRegisters.name,
       sessions: count(),
-      income: sql<string>`COALESCE(SUM(CAST(${cashSessions.totalIncome} AS DECIMAL)), 0)`,
+      // Neto de reversos: un cobro anulado no es ingreso (igual que el arqueo)
+      income: sql<string>`COALESCE(SUM(CAST(${cashSessions.totalIncome} AS DECIMAL) - ${sessionReversalsSql()}), 0)`,
       difference: sql<string>`COALESCE(SUM(CAST(${cashSessions.difference} AS DECIMAL)), 0)`,
     })
     .from(cashSessions)
@@ -203,7 +215,8 @@ export const getCashReportSummary = async (filters: CashReportFilters) => {
     .select({
       label: users.name,
       sessions: count(),
-      income: sql<string>`COALESCE(SUM(CAST(${cashSessions.totalIncome} AS DECIMAL)), 0)`,
+      // Neto de reversos: un cobro anulado no es ingreso (igual que el arqueo)
+      income: sql<string>`COALESCE(SUM(CAST(${cashSessions.totalIncome} AS DECIMAL) - ${sessionReversalsSql()}), 0)`,
       difference: sql<string>`COALESCE(SUM(CAST(${cashSessions.difference} AS DECIMAL)), 0)`,
     })
     .from(cashSessions)
@@ -295,6 +308,9 @@ export const getCashReportSessions = async (filters: CashReportFilters, limit = 
       openingBalance: cashSessions.openingBalance,
       totalIncome: cashSessions.totalIncome,
       totalExpense: cashSessions.totalExpense,
+      // Netos de reversos (cobros anulados): lo que informan el arqueo y la liquidación
+      netIncome: sql<string>`(CAST(${cashSessions.totalIncome} AS DECIMAL) - ${sessionReversalsSql()})`,
+      netExpense: sql<string>`(CAST(${cashSessions.totalExpense} AS DECIMAL) - ${sessionReversalsSql()})`,
       expectedBalance: cashSessions.expectedBalance,
       closingBalance: cashSessions.closingBalance,
       difference: cashSessions.difference,
