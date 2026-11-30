@@ -1,6 +1,7 @@
 import { sql, relations } from 'drizzle-orm';
 import { pgTable, serial, text, decimal, integer, timestamp, index, varchar, boolean, jsonb, uniqueIndex, date, bigserial } from 'drizzle-orm/pg-core';
-import { users, products, orders, branches, orderSplits } from './core';
+import { users, products, orders, branches, orderSplits, printers } from './core';
+import { reasons } from './reasons';
 
 // ==========================================
 // 🏬 WAREHOUSE — CATALOGUE
@@ -598,6 +599,11 @@ export const cashRegisters = pgTable('cash_registers', {
 	name: varchar('name', { length: 100 }).notNull(),
 	// Tipo de cambio de la caja, registrado por quien la crea (editable).
 	exchangeRate: decimal('exchange_rate', { precision: 8, scale: 4 }).notNull().default('1'),
+	// Impresora de los reportes del cierre (arqueo, paloteo, anulaciones): con la activación
+	// CLOSE_AUTO_PRINT_REPORTS se imprimen ahí sin preguntar.
+	reportPrinterId: integer('report_printer_id').references(() => printers.id, { onDelete: 'set null' }),
+	// Correos que reciben los reportes del cierre (liquidación, paloteo y anulaciones en PDF).
+	reportEmails: jsonb('report_emails').$type<string[]>().default([]).notNull(),
 	isActive: boolean('is_active').default(true).notNull(),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }),
@@ -630,6 +636,12 @@ export const cashSessions = pgTable('cash_sessions', {
 	expectedBalance: decimal('expected_balance', { precision: 12, scale: 2 }).notNull().default('0'),
 	// closingBalance - expectedBalance (filled on close)
 	difference: decimal('difference', { precision: 12, scale: 2 }),
+	// Conteo del cierre por medio de pago: efectivo (agrupado) y cada medio no efectivo, con lo que
+	// hay en el sistema (expected), lo contado/declarado (counted) y la diferencia. Null en turnos antiguos.
+	closingBreakdown: jsonb('closing_breakdown').$type<{
+		mode: 'blind' | 'declared';
+		methods: { method: string; isCash: boolean; expected: string; counted: string; difference: string }[];
+	}>(),
 	status: varchar('status', { length: 20, enum: ['open', 'closed'] as const }).notNull().default('open'),
 	notes: varchar('notes', { length: 300 }),
 	openedAt: timestamp('opened_at', { withTimezone: true }).defaultNow(),
@@ -734,6 +746,8 @@ export const cashMovements = pgTable('cash_movements', {
 	orderId: varchar('order_id', { length: 12 }).references(() => orders.id),
 	splitId: integer('split_id').references(() => orderSplits.id), // cuenta/split del pedido (ingreso por split)
 	reference: varchar('reference', { length: 100 }),
+	// Categoría del movimiento manual (reasons cash_expense / cash_income); null en ventas y ajustes automáticos
+	reasonId: integer('reason_id').references(() => reasons.id, { onDelete: 'set null' }),
 	createdBy: varchar('created_by', { length: 100 }),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({

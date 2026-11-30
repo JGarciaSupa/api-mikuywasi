@@ -2,7 +2,22 @@
 
 ## POST `/api/cash/sessions/:id/close`
 
-Cuerpo: `{ closingBalance: number, notes?: string, password?: string, authCode?: string, geo? }`.
+Cuerpo: `{ notes?: string, password?: string, authCode?: string, counted?: [{ method: string, amount: number }], geo? }`.
+(`closingBalance` se sigue aceptando por compatibilidad, pero se ignora: el efectivo contado lo resuelve la API.)
+
+### Conteo del cierre (activación por caja `CLOSE_BLIND_COUNT`, "Cierre a ciegas")
+
+- **Apagada (por defecto) — declarado:** se declara tal cual lo registrado. `closingBalance` = efectivo del sistema, diferencia 0.
+- **Encendida — a ciegas:** `counted` es obligatorio con `{ method: 'Efectivo', amount }` y un elemento por medio no efectivo
+  (nombre del método de pago). Lo que falte cuenta como 0. `closingBalance` = efectivo contado; `difference` = contado − efectivo del sistema.
+- En ambos modos se guarda `cash_sessions.closing_breakdown = { mode, methods: [{ method, isCash, expected, counted, difference }] }`
+  ("Efectivo" = fondo + cobros en efectivo − egresos en efectivo; cada medio no efectivo con su neto del turno).
+
+### GET `/api/cash/sessions/:id/close-count`
+
+Para el diálogo de cierre (dueño o participante del turno, o `caja.ver_todos_turnos`):
+`{ mode: 'blind' | 'declared', methods: [{ method, isCash, amount }] }`. A ciegas `amount` es `null`; declarado trae lo registrado
+(aunque el usuario no tenga `caja.ver_contabilidad`).
 
 - Si el turno **no** tiene pedidos abiertos, cierra como siempre (`password` no hace falta).
 - Si tiene pedidos abiertos (pedidos de la sucursal que no estén cancelados y estén sin terminar o sin cobrar), exige una autorización:
@@ -119,7 +134,7 @@ En Auditoría, las rutas con `/orders/:id` muestran el número de pedido (`#trac
 
 Solo lectura. Exige `caja.ver_contabilidad` y, como el detalle del turno, `caja.ver_todos_turnos` o ser el cajero/participante del turno. Sirve con el turno abierto (parcial, `isFinal: false`) o cerrado (definitiva). El admin la imprime como PDF A4 ("Liquidación" en el cierre de turno y en Reportes → Turnos).
 
-- `documents`: comprobantes del turno. Uno pertenece al turno si su pedido o cuenta dividida **se cobró** en él; si está pendiente de pago, si el pedido **se generó** en él. Las notas de crédito van al turno en que se emitieron (serie de la caja del turno y hora dentro del turno).
+- `documents`: comprobantes del turno. Uno pertenece al turno si su pedido o cuenta dividida **se cobró** en él; si está pendiente de pago, si el pedido **se generó** en él. Las notas de crédito van al turno en que se emitieron (serie de la caja del turno y hora dentro del turno). Cada documento trae `paidAmount` (cobrado, **propina incluida**) y `paidTip` (la propina): venta + propina = cobrado.
 - `payments.cash` / `payments.other`: cobros agrupados por medio de pago (`isCash` congelado en el movimiento) con documento, hora, venta, **cobrado (propina incluida)**, propina, retención, N.º de operación y usuario.
 - `expenses` (gastos, retiros y devoluciones), `incomes` (ingresos y depósitos manuales), `discounts`, `otherShiftOrders` (pedidos generados en otro turno y cobrados en este), `correlatives` (del/al, emitidos y anulados por serie).
 - `summary`: cobrado (efectivo / otros), de ello ventas y propinas, retención, documentos (valor venta, impuestos, total, n.º, promedio), notas de crédito, por cobrar, descuentos, egresos y el arqueo del turno (fondo, esperado, declarado, diferencia).
@@ -142,3 +157,64 @@ Todo lo que cobró un cajero en los turnos de la sucursal con actividad en el ra
 - **Turno de cobro cerrado:** contraseña **siempre** obligatoria (de un usuario con `seguridad.autorizar_cambiar_forma_pago` o un `rol_admin`). El turno cerrado no se toca (su cuadre y su liquidación quedan como se cerraron). En el turno abierto de quien hace el cambio, en la misma sucursal, se registran movimientos con `reference = 'cambio_forma_pago'`: un **egreso** por cada pago vigente (`order_payments`) y un **ingreso** por cada pago nuevo, sin propina (la propina queda en el turno original). El nuevo reparto debe sumar lo mismo que lo cobrado (422 si no). Sin turno abierto propio en la sucursal: 422.
 - No afecta a SUNAT: el comprobante solo informa Contado/Crédito, no el medio de pago; no se anula ni se reemite.
 - Errores: 422 (turno cerrado sin contraseña, sin turno abierto o total distinto), 403 (contraseña inválida).
+
+## Reportes del cierre de turno: impresora y correos por caja
+
+`PATCH /api/cash/registers/:id` acepta dos campos opcionales (migración `0100_add_cash_register_report_settings`):
+
+| Campo | Tipo | Qué hace |
+|---|---|---|
+| `reportPrinterId` | `number \| null` | Impresora de reportes de la caja (de la misma sucursal; si no, 400). `null` la quita. |
+| `reportEmails` | `string[]` | Correos que reciben los PDF del cierre: sin vacíos ni repetidos, máximo 10, todos válidos. |
+
+Activación por caja **`CLOSE_AUTO_PRINT_REPORTS`** ("Impresión automática al cerrar el turno", módulo `impresion`,
+tarea de despliegue `0003`): con ella y `reportPrinterId`, el admin imprime en esa impresora, sin preguntar, el arqueo,
+el paloteo de producción y las anulaciones del turno. Si la impresora o el agente fallan, se elige a mano como siempre.
+
+### POST `/api/cash/sessions/:id/email-report` (permiso `caja.cerrar_sesion`)
+
+`multipart/form-data` con uno o más `files` (PDF, máx. 5 archivos de 5 MB). Envía a los `reportEmails` de la
+caja del turno (los destinatarios nunca vienen del request) un resumen del turno y los PDF adjuntos. El admin lo llama
+al cerrar el turno con la liquidación del cajero y el PDF de paloteo y anulaciones. Solo turnos cerrados y con acceso
+al turno (dueño, participante o `caja.ver_todos_turnos`). 422 si falta SMTP, la caja no tiene correos o los archivos
+no son válidos. Se envía desde el **correo de envío del restaurante** (ver `docs/admin/mail-settings.md`); si no está configurado o está desactivado, 422.
+
+## Ingresos y egresos de caja (movimientos manuales)
+
+### POST `/api/cash/sessions/:id/movements` (permiso `caja.registrar_movimiento`)
+
+Cuerpo: `{ movementType: 'expense'|'income'|'withdrawal'|'deposit', amount > 0, concept?, reasonId?, paymentMethod?, reference? }`.
+- `reasonId`: categoría de la sucursal del turno, de tipo **`cash_expense`** (egreso/retiro) o **`cash_income`** (ingreso/depósito).
+  Se administran en Motivos (`/api/reasons`, tipos nuevos). Sin `concept`, el concepto es la descripción de la categoría.
+- Las referencias `reverso`, `devolucion` y `cambio_forma_pago` están reservadas para los ajustes automáticos (400).
+- `cash_movements.reason_id` (migración `0105_add_cash_movement_reason`). Categorías por defecto: tarea de despliegue `0005`.
+
+### Reporte de caja (`/api/cash/reports/summary`)
+
+`kpis.totalIncome` = ventas netas (cobros − reversos) + ingresos de caja; `kpis.totalExpense` = solo gastos registrados a mano.
+Ajustes automáticos aparte: `totalReversal` (anulación / cambio de documento), `totalRefund` (devoluciones), `paymentChangeMoves`.
+Filtro opcional `sessionId` (turno puntual) en **todos** los reportes de `/cash/reports/*` (summary, sessions, movements, voids, production, export); el admin manda además las fechas de apertura y cierre de ese turno. Sin `sessionId`, nada cambia.
+`topExpenseConcepts` agrupa los egresos manuales (gastos y retiros de efectivo) por categoría (o concepto; un retiro sin categoría sale como `Retiro: <concepto>`). Los movimientos traen `kind` y `category`.
+
+## Anular y volver a cobrar (cambio de documento)
+
+- Al anular el comprobante, cada ingreso vigente del pedido recibe un reverso (`reference='reverso'`): en su turno si
+  sigue abierto; si ya cerró, en el turno abierto de quien anula en esa sucursal.
+- Al volver a cobrar el pedido, el nuevo ingreso **sí** se registra (antes se omitía porque ya existía uno, aunque revertido).
+- Un pedido puede anularse y cobrarse varias veces: los reversos se emparejan con los ingresos por orden.
+
+
+## Comprobante y código de pedido en los movimientos (tickets)
+
+`GET /cash/sessions/:id` (movements) y `GET /cash/reports/movements` devuelven además:
+- `orderCode`: código del pedido con sufijo de cuenta dividida (`20260090-1`, `-2`… por orden de creación de las cuentas; sin dividir, el tracking code). Mismo código en el comprobante impreso (`meta.orderTrackingCode`), la liquidación y el listado de Facturación.
+- `documentNumber` / `documentType`: comprobante de venta del cobro (mismo pedido/cuenta, emitido más cerca del cobro).
+- Reporte de movimientos: también `splitId`, `tipAmount` y `reference` (reversos = `reverso`).
+
+## Paloteo de producción a precio de carta
+
+`GET /cash/reports/production` valora cada línea a precio de carta: las cortesías por `courtesy_amount` y las líneas con descuento del pedido por `total_price + discount_amount`. Descuentos y cortesías solo afectan a la venta.
+
+## Cobros revertidos (anular y volver a cobrar)
+
+Cada egreso `reference = 'reverso'` anula el cobro **más antiguo** aún vigente de su pedido/cuenta en el turno (`shared/cash-reversal.service.ts`, misma regla que `unreversedSaleIncomes`). Lo usan las propinas del turno, el resumen del reporte de cajas y las propinas por mozo. La liquidación aplica la misma regla: el cobro revertido y su reverso no cuentan como cobrado ni como egreso, y cada cobro suma solo a su comprobante (anulado o vigente). Antes, un reverso descartaba todos los cobros de la cuenta (una cuenta anulada y vuelta a cobrar perdía su propina nueva).

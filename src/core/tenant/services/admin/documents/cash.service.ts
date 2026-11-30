@@ -1,5 +1,5 @@
 import { eq, desc, asc, and, gte, lte, sql, ilike, isNull, or, ne, inArray } from 'drizzle-orm';
-import { cashSessions, cashMovements, orders, cashRegisters, cashSessionSequences, users, paymentMethods, orderSplits, branches, orderPayments, cashSessionParticipants, cashRegisterDocumentSeries } from '../../../../../db/tenant/schema';
+import { cashSessions, cashMovements, orders, cashRegisters, cashSessionSequences, users, paymentMethods, orderSplits, branches, orderPayments, cashSessionParticipants, cashRegisterDocumentSeries, printers, reasons } from '../../../../../db/tenant/schema';
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { writeAuditLog } from '../warehouse/shared/audit.service';
 import type { AuditActor } from '../warehouse/types';
@@ -7,10 +7,14 @@ import { createExchangeRate } from '../config-local/exchange-rate.service';
 import { ensureDefaultRegisterSeries } from '../../shared/tenant-defaults.service';
 import { assertPlanLimit } from '../../shared/plan-limits.service';
 import { authorizeByPassword } from './security-auth.service';
+import { getSessionCourtesies } from './courtesy.service';
 import { consumeCloseAuthorizationCode, isTerminalLinkedToRegister, TerminalRequiredError, getTerminalByToken } from './cash-terminals.service';
 import { getCashOperationContext } from '../../../../../utils/cash-operation-context';
 import { buildPermissionsForUser } from '../users/rbac.service';
 import { geoAuditFields, MAX_CASH_ACCURACY_M, type GeoInput } from '../../../../../utils/geo';
+import { resolveForRegister } from '../config-local/activation.service';
+import { orderCodeSql, movementDocumentSql } from '../../shared/order-code.service';
+import { notReversedIncomeSql } from '../../shared/cash-reversal.service';
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -21,6 +25,9 @@ function toNum(v: unknown): number {
 function round2(n: number): string {
   return n.toFixed(2);
 }
+
+// Referencias que marcan movimientos automáticos (no los registra el cajero a mano)
+export const AUTOMATIC_MOVEMENT_REFERENCES = ['reverso', 'devolucion', 'cambio_forma_pago'];
 
 /**
  * Formatea el concepto de venta amigable para arqueos y movimientos de caja:
@@ -218,9 +225,25 @@ export async function createCashRegister(data: {
   return reg;
 }
 
+const MAX_REPORT_EMAILS = 10;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Correos de los reportes del cierre: sin vacíos ni repetidos, todos válidos.
+function normalizeReportEmails(emails: unknown): string[] {
+  if (!Array.isArray(emails)) throw new Error('Los correos de reportes deben ser una lista');
+  const list = [...new Set(emails.map((e) => String(e ?? '').trim().toLowerCase()).filter(Boolean))];
+  const invalid = list.find((e) => e.length > 254 || !EMAIL_RE.test(e));
+  if (invalid) throw new Error(`Correo inválido: ${invalid}`);
+  if (list.length > MAX_REPORT_EMAILS) throw new Error(`Máximo ${MAX_REPORT_EMAILS} correos por caja`);
+  return list;
+}
+
 export async function updateCashRegister(
   id: number,
-  data: { name?: string; isActive?: boolean; userId?: number | null; exchangeRate?: number }
+  data: {
+    name?: string; isActive?: boolean; userId?: number | null; exchangeRate?: number;
+    reportPrinterId?: number | null; reportEmails?: unknown;
+  }
 ) {
   const db = getTenantDb();
   const patch: Record<string, unknown> = { updatedAt: new Date() };
@@ -228,6 +251,19 @@ export async function updateCashRegister(
   if (data.isActive !== undefined) patch.isActive = data.isActive;
   if (data.userId !== undefined) patch.userId = data.userId;
   if (data.exchangeRate !== undefined && data.exchangeRate > 0) patch.exchangeRate = data.exchangeRate.toFixed(4);
+  if (data.reportPrinterId !== undefined) {
+    if (data.reportPrinterId !== null) {
+      // La impresora debe ser de la misma sucursal que la caja
+      const [reg] = await db.select({ branchId: cashRegisters.branchId }).from(cashRegisters).where(eq(cashRegisters.id, id)).limit(1);
+      if (!reg) throw new Error('Caja no encontrada');
+      const [printer] = await db.select({ id: printers.id }).from(printers)
+        .where(and(eq(printers.id, data.reportPrinterId), eq(printers.branchId, reg.branchId)))
+        .limit(1);
+      if (!printer) throw new Error('La impresora no existe en la sucursal de la caja');
+    }
+    patch.reportPrinterId = data.reportPrinterId;
+  }
+  if (data.reportEmails !== undefined) patch.reportEmails = normalizeReportEmails(data.reportEmails);
 
   const [reg] = await db
     .update(cashRegisters)
@@ -352,16 +388,31 @@ export async function getCashSessionById(id: number) {
       movement: cashMovements,
       orderTotal: orders.total,
       orderTrackingCode: orders.trackingCode,
+      // Categoría del ingreso/egreso manual (para el comprobante firmado y el ticket de cierre)
+      reasonName: reasons.description,
+      // Código con sufijo de cuenta dividida (#20260090-1) y comprobante del cobro
+      orderCode: orderCodeSql(orders.trackingCode, cashMovements.orderId, cashMovements.splitId),
+      documentNumber: movementDocumentSql('document_number', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt, cashMovements.reference),
+      documentType: movementDocumentSql('document_type', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt, cashMovements.reference),
     })
     .from(cashMovements)
     .leftJoin(orders, eq(cashMovements.orderId, orders.id))
+    .leftJoin(reasons, eq(cashMovements.reasonId, reasons.id))
     .where(eq(cashMovements.sessionId, id))
     .orderBy(desc(cashMovements.createdAt));
 
   // Libro de caja (ledger): se usan los valores CONGELADOS del movimiento
   // (monto/método tal como se registraron al cobrar). orderTotal va solo como
   // referencia informativa; cambios posteriores al pedido NO alteran el arqueo.
-  const movements = rows.map((r) => ({ ...r.movement, orderTotal: r.orderTotal, orderTrackingCode: r.orderTrackingCode }));
+  const movements = rows.map((r) => ({
+    ...r.movement,
+    orderTotal: r.orderTotal,
+    orderTrackingCode: r.orderTrackingCode,
+    reasonName: r.reasonName,
+    orderCode: r.orderCode,
+    documentNumber: r.documentNumber,
+    documentType: r.documentType,
+  }));
 
   // Ventas GENERADAS por esta sesión: ingresos de órdenes donde el usuario de
   // esta sesión fue quien creó el pedido (orders.cashSessionId = id).
@@ -395,7 +446,9 @@ export async function getCashSessionById(id: number) {
   const tips = (await getSessionTips([id])).get(id) ?? { totalTips: '0.00', cashTips: '0.00' };
 
   const [withParticipants] = await attachSessionParticipants([session]);
-  return { ...withParticipants, movements, generatedMovements, totalsByMethod, ...tips };
+  // Cortesías del turno: informativas (no suman a ventas ni al efectivo)
+  const { count: courtesyCount, amount: courtesyAmount } = await getSessionCourtesies(id);
+  return { ...withParticipants, movements, generatedMovements, totalsByMethod, ...tips, courtesies: { count: courtesyCount, amount: courtesyAmount } };
 }
 
 /**
@@ -416,10 +469,7 @@ export async function getSessionTips(sessionIds: number[]) {
     .where(and(
       inArray(cashMovements.sessionId, sessionIds),
       eq(cashMovements.movementType, 'income'),
-      sql`NOT EXISTS (SELECT 1 FROM cash_movements r WHERE r.session_id = ${cashMovements.sessionId}
-        AND r.movement_type = 'expense' AND r.reference = 'reverso'
-        AND r.order_id IS NOT DISTINCT FROM ${cashMovements.orderId}
-        AND r.split_id IS NOT DISTINCT FROM ${cashMovements.splitId})`,
+      notReversedIncomeSql({ id: cashMovements.id, sessionId: cashMovements.sessionId, orderId: cashMovements.orderId, splitId: cashMovements.splitId, reference: cashMovements.reference }),
     ))
     .groupBy(cashMovements.sessionId);
   for (const r of rows) {
@@ -737,14 +787,35 @@ export async function addCashMovement(
     paymentMethod?: string;
     orderId?: string;
     reference?: string;
+    reasonId?: number;
   },
   actor?: AuditActor
 ) {
   const db = getTenantDb();
 
+  if (!['income', 'expense', 'withdrawal', 'deposit'].includes(data.movementType)) throw new Error('Tipo de movimiento inválido');
+  if (!(data.amount > 0)) throw new Error('El monto debe ser mayor a 0');
+  // Estas referencias marcan los ajustes automáticos (reverso, devolución, cambio de forma de pago)
+  if (data.reference && AUTOMATIC_MOVEMENT_REFERENCES.includes(data.reference.trim().toLowerCase())) {
+    throw new Error('Esa referencia está reservada para los ajustes automáticos; usa otra');
+  }
+
   const [session] = await db.select().from(cashSessions).where(eq(cashSessions.id, sessionId));
   if (!session) throw new Error('Sesión no encontrada');
   if (session.status !== 'open') throw new Error('La sesión ya está cerrada');
+
+  // Categoría: de la sucursal del turno y del sentido del movimiento (egreso / ingreso)
+  let concept = (data.concept ?? '').trim();
+  if (data.reasonId) {
+    const isOut = data.movementType === 'expense' || data.movementType === 'withdrawal';
+    const [reason] = await db
+      .select({ id: reasons.id, description: reasons.description })
+      .from(reasons)
+      .where(and(eq(reasons.id, data.reasonId), eq(reasons.branchId, session.branchId), eq(reasons.type, isOut ? 'cash_expense' : 'cash_income')));
+    if (!reason) throw new Error('Categoría inválida para este movimiento');
+    if (!concept) concept = reason.description;
+  }
+  if (!concept) throw new Error('Indica el concepto o la categoría del movimiento');
 
   // Retiros/depósitos son efectivo por naturaleza; el resto según el método configurado.
   const isCash = (data.movementType === 'withdrawal' || data.movementType === 'deposit')
@@ -757,12 +828,13 @@ export async function addCashMovement(
       .values({
         sessionId,
         movementType: data.movementType,
-        concept: data.concept,
+        concept: concept.slice(0, 200),
         amount: round2(data.amount),
         paymentMethod: data.paymentMethod,
         isCash,
         orderId: data.orderId ?? null,
         reference: data.reference,
+        reasonId: data.reasonId ?? null,
         createdBy: actor?.userName ?? 'sistema',
       })
       .returning();
@@ -778,16 +850,34 @@ export async function addCashMovement(
       userId: actor?.userId,
       userName: actor?.userName,
       module: 'caja',
-      description: `Movimiento de caja [${data.movementType}]: ${data.concept} — S/ ${round2(data.amount)}`,
+      description: `Movimiento de caja [${data.movementType}]: ${concept} — S/ ${round2(data.amount)}`,
     });
 
     return { movement, session: updated };
   });
 }
 
+// Ingresos de venta vigentes de un pedido (splitId null) o de una cuenta: los que aún no tienen
+// reverso. El reverso no enlaza al ingreso: se emparejan por orden (los primeros N quedan revertidos).
+// Los movimientos de cambio de forma de pago (otro turno) no cuentan como cobro ni como reverso.
+async function unreversedSaleIncomes(orderId: string | null, splitId: number | null) {
+  const db = getTenantDb();
+  const keyCond = splitId != null
+    ? eq(cashMovements.splitId, splitId)
+    : and(eq(cashMovements.orderId, orderId ?? ''), isNull(cashMovements.splitId));
+  const rows = await db
+    .select()
+    .from(cashMovements)
+    .where(and(keyCond, or(isNull(cashMovements.reference), ne(cashMovements.reference, 'cambio_forma_pago'))))
+    .orderBy(asc(cashMovements.id));
+  const incomes = rows.filter((r) => r.movementType === 'income');
+  const reversed = rows.filter((r) => r.movementType === 'expense' && r.reference === 'reverso').length;
+  return incomes.slice(reversed);
+}
+
 // Crea automáticamente el INGRESO de caja al cobrar un pedido.
 // Se atribuye al turno del CAJERO que cobró (orders.collectedSessionId), NO al del mozo.
-// Idempotente: si ya existe un ingreso para ese pedido, no duplica.
+// Idempotente: si ya existe un ingreso vigente (sin reverso) para ese pedido, no duplica.
 // No lanza error: si el turno no existe/está cerrado, devuelve created=false (el pago no se bloquea).
 export async function recordOrderSaleIncome(
   orderId: string,
@@ -796,12 +886,9 @@ export async function recordOrderSaleIncome(
 ): Promise<{ created: boolean; reason?: string }> {
   const db = getTenantDb();
 
-  const [existing] = await db
-    .select({ id: cashMovements.id })
-    .from(cashMovements)
-    .where(and(eq(cashMovements.orderId, orderId), eq(cashMovements.movementType, 'income'), isNull(cashMovements.splitId)))
-    .limit(1);
-  if (existing) return { created: false, reason: 'already_recorded' };
+  // Tras anular el comprobante (cambio de documento) el ingreso anterior ya tiene reverso: el
+  // nuevo cobro sí se registra.
+  if ((await unreversedSaleIncomes(orderId, null)).length > 0) return { created: false, reason: 'already_recorded' };
 
   // Atribución al turno del cajero que cobró (collectedSessionId), no al del mozo creador.
   const [order] = await db
@@ -873,12 +960,7 @@ export async function recordOrderMultiPaymentIncome(
 ): Promise<{ created: boolean; reason?: string }> {
   const db = getTenantDb();
 
-  const [existing] = await db
-    .select({ id: cashMovements.id })
-    .from(cashMovements)
-    .where(and(eq(cashMovements.orderId, orderId), eq(cashMovements.movementType, 'income'), isNull(cashMovements.splitId)))
-    .limit(1);
-  if (existing) return { created: false, reason: 'already_recorded' };
+  if ((await unreversedSaleIncomes(orderId, null)).length > 0) return { created: false, reason: 'already_recorded' };
 
   const [order] = await db
     .select({
@@ -934,46 +1016,43 @@ export async function recordOrderMultiPaymentIncome(
   return { created: true };
 }
 
-// Revierte TODOS los ingresos de un pedido anulado/cancelado (nivel pedido y por split).
-// Inserta un egreso de reverso por cada ingreso sin reverso, en su turno si sigue abierto.
-// Idempotente: no revierte dos veces (se identifica por splitId).
+// Revierte TODOS los ingresos vigentes de un pedido anulado/cancelado (nivel pedido y por split).
+// Inserta un egreso de reverso por cada ingreso sin reverso: en su turno si sigue abierto; si ya
+// cerró, en el turno abierto de quien anula en la sucursal del pedido (como el cambio de forma de pago).
+// Idempotente: los ingresos ya revertidos no se vuelven a revertir.
 export async function reverseOrderSaleMovement(
   orderId: string,
   actor?: AuditActor,
 ): Promise<{ reversed: boolean; reason?: string }> {
   const db = getTenantDb();
 
-  const incomes = await db
-    .select()
-    .from(cashMovements)
-    .where(and(eq(cashMovements.orderId, orderId), eq(cashMovements.movementType, 'income')));
-  if (incomes.length === 0) return { reversed: false, reason: 'no_income' };
-
-  const reverses = await db
+  const allIncomes = await db
     .select({ splitId: cashMovements.splitId })
     .from(cashMovements)
-    .where(and(
-      eq(cashMovements.orderId, orderId),
-      eq(cashMovements.movementType, 'expense'),
-      eq(cashMovements.reference, 'reverso'),
-    ));
-  const reversedKeys = new Set(reverses.map((r) => r.splitId ?? 'order'));
+    .where(and(eq(cashMovements.orderId, orderId), eq(cashMovements.movementType, 'income')));
+  if (allIncomes.length === 0) return { reversed: false, reason: 'no_income' };
+
+  const splitKeys = [...new Set(allIncomes.map((r) => r.splitId))];
+  const incomes = (await Promise.all(splitKeys.map((sid) => unreversedSaleIncomes(orderId, sid)))).flat();
+
+  const [order] = await db.select({ branchId: orders.branchId }).from(orders).where(eq(orders.id, orderId)).limit(1);
+  const actorSession = await getActiveSessionForUserInBranch(actor?.userId, order?.branchId);
 
   const sessionsToRecompute = new Set<number>();
   let any = false;
 
   await db.transaction(async (tx) => {
     for (const income of incomes) {
-      const key = income.splitId ?? 'order';
-      if (reversedKeys.has(key)) continue;
       const [session] = await tx.select().from(cashSessions).where(eq(cashSessions.id, income.sessionId));
-      if (!session || session.status !== 'open') continue; // turno cerrado → no se puede revertir aquí
+      const targetSessionId = session?.status === 'open' ? income.sessionId : actorSession?.id;
+      if (!targetSessionId) continue; // turno cerrado y quien anula no tiene turno abierto
+      const fromClosed = targetSessionId !== income.sessionId;
       const [movement] = await tx
         .insert(cashMovements)
         .values({
-          sessionId: income.sessionId,
+          sessionId: targetSessionId,
           movementType: 'expense',
-          concept: `Reverso venta ${orderId} (anulada)`,
+          concept: `Reverso venta ${orderId} (anulada)${fromClosed ? ' · cobrada en un turno ya cerrado' : ''}`,
           amount: income.amount,
           paymentMethod: income.paymentMethod,
           retentionPercentage: income.retentionPercentage,
@@ -985,7 +1064,7 @@ export async function reverseOrderSaleMovement(
           createdBy: actor?.userName ?? 'sistema',
         })
         .returning();
-      sessionsToRecompute.add(income.sessionId);
+      sessionsToRecompute.add(targetSessionId);
       any = true;
       await writeAuditLog({
         tableName: 'cash_movements',
@@ -1014,12 +1093,7 @@ export async function recordSplitSaleIncome(
 ): Promise<{ created: boolean; reason?: string }> {
   const db = getTenantDb();
 
-  const [existing] = await db
-    .select({ id: cashMovements.id })
-    .from(cashMovements)
-    .where(and(eq(cashMovements.splitId, splitId), eq(cashMovements.movementType, 'income')))
-    .limit(1);
-  if (existing) return { created: false, reason: 'already_recorded' };
+  if ((await unreversedSaleIncomes(null, splitId)).length > 0) return { created: false, reason: 'already_recorded' };
 
   const [split] = await db.select().from(orderSplits).where(eq(orderSplits.id, splitId)).limit(1);
   if (!split) return { created: false, reason: 'split_not_found' };
@@ -1124,19 +1198,15 @@ export async function reverseSplitSaleIncome(
 ): Promise<{ reversed: boolean; reason?: string }> {
   const db = getTenantDb();
 
-  const [income] = await db
-    .select()
+  const [anyIncome] = await db
+    .select({ id: cashMovements.id })
     .from(cashMovements)
     .where(and(eq(cashMovements.splitId, splitId), eq(cashMovements.movementType, 'income')))
     .limit(1);
-  if (!income) return { reversed: false, reason: 'no_income' };
+  if (!anyIncome) return { reversed: false, reason: 'no_income' };
 
-  const [already] = await db
-    .select({ id: cashMovements.id })
-    .from(cashMovements)
-    .where(and(eq(cashMovements.splitId, splitId), eq(cashMovements.movementType, 'expense'), eq(cashMovements.reference, 'reverso')))
-    .limit(1);
-  if (already) return { reversed: false, reason: 'already_reversed' };
+  const [income] = await unreversedSaleIncomes(null, splitId);
+  if (!income) return { reversed: false, reason: 'already_reversed' };
 
   const [session] = await db.select().from(cashSessions).where(eq(cashSessions.id, income.sessionId));
   if (!session || session.status !== 'open') return { reversed: false, reason: 'session_closed' };
@@ -1285,9 +1355,123 @@ export class OpenOrdersOnCloseError extends Error {
   }
 }
 
+// ─── Conteo del cierre por medio de pago ────────────────────────────────────────────────
+
+export interface CloseCountInput { method: string; amount: number }
+export const CASH_COUNT_METHOD = 'Efectivo';
+
+// Filas del conteo: "Efectivo" (fondo + cobros en efectivo - egresos en efectivo, es decir el
+// expectedBalance) y cada medio no efectivo activo de la sucursal o usado en el turno, con su neto.
+async function buildCloseCountRows(session: typeof cashSessions.$inferSelect) {
+  const db = getTenantDb();
+  const methods = await db
+    .select({ name: paymentMethods.name, isCash: paymentMethods.isCash, isActive: paymentMethods.isActive })
+    .from(paymentMethods)
+    .where(or(eq(paymentMethods.branchId, session.branchId), isNull(paymentMethods.branchId)));
+  const movements = await db.select().from(cashMovements).where(eq(cashMovements.sessionId, session.id));
+
+  const nonCash = new Map<string, { method: string; expected: number }>();
+  for (const pm of methods) {
+    if (pm.isActive && !pm.isCash) nonCash.set(pm.name.trim().toLowerCase(), { method: pm.name.trim(), expected: 0 });
+  }
+  for (const m of movements) {
+    const cash = m.isCash != null ? m.isCash : isCashMethod(m.paymentMethod);
+    if (cash) continue;
+    const name = (m.paymentMethod ?? '').trim() || 'Otro';
+    const row = nonCash.get(name.toLowerCase()) ?? { method: name, expected: 0 };
+    const amt = toNum(m.amount);
+    row.expected += m.movementType === 'income' || m.movementType === 'deposit' ? amt : -amt;
+    nonCash.set(name.toLowerCase(), row);
+  }
+  return [
+    { method: CASH_COUNT_METHOD, isCash: true, expected: toNum(session.expectedBalance) },
+    ...[...nonCash.values()].map((r) => ({ method: r.method, isCash: false, expected: r.expected })),
+  ];
+}
+
+async function isBlindClose(registerId: number | null) {
+  if (registerId == null) return false;
+  return !!(await resolveForRegister(registerId)).CLOSE_BLIND_COUNT;
+}
+
+/**
+ * Qué debe mostrar el diálogo de cierre. A ciegas: solo los medios a contar (sin montos).
+ * Declarado: los montos registrados, tal cual se declararán (también para quien no ve la contabilidad).
+ */
+export async function getCloseCountSummary(sessionId: number) {
+  const db = getTenantDb();
+  const [session] = await db.select().from(cashSessions).where(eq(cashSessions.id, sessionId));
+  if (!session) throw new Error('Sesión no encontrada');
+  const blind = await isBlindClose(session.registerId);
+  const rows = await buildCloseCountRows(session);
+  return {
+    mode: blind ? 'blind' as const : 'declared' as const,
+    methods: rows.map((r) => ({ method: r.method, isCash: r.isCash, amount: blind ? null : round2(r.expected) })),
+  };
+}
+
+async function resolveCloseCount(session: typeof cashSessions.$inferSelect, counted?: CloseCountInput[]) {
+  const blind = await isBlindClose(session.registerId);
+  const rows = await buildCloseCountRows(session);
+  let countedFor: (r: { method: string; expected: number }) => number = (r) => r.expected;
+  if (blind) {
+    if (!Array.isArray(counted) || counted.length === 0) {
+      throw new Error('Cierre a ciegas: ingresa el efectivo contado y lo cobrado con cada medio de pago');
+    }
+    const byMethod = new Map<string, number>();
+    for (const c of counted) {
+      if (typeof c?.method !== 'string' || !Number.isFinite(c.amount) || c.amount < 0) {
+        throw new Error('Los montos contados deben ser números mayores o iguales a 0');
+      }
+      byMethod.set(c.method.trim().toLowerCase(), c.amount);
+    }
+    if (!byMethod.has(CASH_COUNT_METHOD.toLowerCase())) throw new Error('Cierre a ciegas: ingresa el efectivo contado');
+    countedFor = (r) => byMethod.get(r.method.toLowerCase()) ?? 0;
+  }
+  const methods = rows.map((r) => {
+    const value = countedFor(r);
+    return { method: r.method, isCash: r.isCash, expected: round2(r.expected), counted: round2(value), difference: round2(value - r.expected) };
+  });
+  return {
+    closingBalance: countedFor(rows[0]),
+    breakdown: { mode: blind ? 'blind' as const : 'declared' as const, methods },
+  };
+}
+
+/**
+ * Verifica la autorización para cerrar un turno con pedidos abiertos (código de WhatsApp o
+ * contraseña de supervisor) sin consumirla: el diálogo de cierre la valida antes de imprimir el
+ * arqueo; el cierre la vuelve a validar y consume el código.
+ */
+export async function verifyCloseAuthorization(id: number, data: { password?: string; authCode?: string }) {
+  const db = getTenantDb();
+  const [session] = await db.select({ status: cashSessions.status }).from(cashSessions).where(eq(cashSessions.id, id));
+  if (!session) throw new Error('Sesión no encontrada');
+  if (session.status !== 'open') throw new Error('La sesión ya está cerrada');
+
+  const authCode = data.authCode?.trim() ?? '';
+  const pwd = data.password?.trim() ?? '';
+  let authorizedById: number | null = null;
+  if (authCode) authorizedById = await consumeCloseAuthorizationCode(id, authCode, false);
+  if (!authorizedById && pwd) {
+    const auth = await authorizeByPassword('seguridad.autorizar_cierre_turno', pwd);
+    authorizedById = auth?.userId ?? null;
+  }
+  if (!authorizedById) {
+    throw new OpenOrdersOnCloseError(
+      authCode
+        ? 'Código de autorización o contraseña inválidos. Si el código venció o ya se usó, solicita uno nuevo.'
+        : 'Contraseña de autorización inválida',
+      [],
+    );
+  }
+  const [user] = await db.select({ name: users.name }).from(users).where(eq(users.id, authorizedById));
+  return { authorizedById, authorizedByName: user?.name ?? null };
+}
+
 export async function closeCashSession(
   id: number,
-  data: { closingBalance: number; notes?: string; password?: string; authCode?: string } & CashDeviceInput,
+  data: { closingBalance: number; notes?: string; password?: string; authCode?: string; counted?: CloseCountInput[] } & CashDeviceInput,
   actor?: AuditActor
 ) {
   const db = getTenantDb();
@@ -1298,6 +1482,10 @@ export async function closeCashSession(
 
   // Equipo vinculado y/o ubicación, según la configuración de la sucursal
   await assertCashDevice(session.branchId, session.registerId, data);
+
+  // Conteo por medio de pago (antes de consumir una autorización): a ciegas, lo que escribe el
+  // cajero; declarado, lo registrado. El efectivo contado lo calcula siempre el servidor.
+  const count = await resolveCloseCount(session, data.counted);
 
   // Pedidos abiertos del turno (creados en él o transferidos a él): sin cobrar o sin terminar.
   // Se puede cerrar igual con contraseña de autorización; los pedidos siguen abiertos y los
@@ -1348,15 +1536,16 @@ export async function closeCashSession(
     ? await db.select({ branchId: cashRegisters.branchId }).from(cashRegisters).where(eq(cashRegisters.id, session.registerId))
     : [];
 
-  const difference = data.closingBalance - toNum(session.expectedBalance);
+  const difference = count.closingBalance - toNum(session.expectedBalance);
 
   const [closed] = await db
     .update(cashSessions)
     .set({
       status: 'closed',
       closedBy: closedByName ?? 'sistema',
-      closingBalance: round2(data.closingBalance),
+      closingBalance: round2(count.closingBalance),
       difference: round2(difference),
+      closingBreakdown: count.breakdown,
       notes: data.notes ?? session.notes,
       closedAt: new Date(),
     })

@@ -1,9 +1,11 @@
+import { getSessionCourtesies } from './courtesy.service';
 import {
   cashSessions, cashMovements, cashRegisters, branches, orders, billingDocuments, paymentMethods,
   cashSessionParticipants, cashRegisterDocumentSeries, orderPayments, users as usersTable,
 } from '../../../../../db/tenant/schema';
 import { eq, and, ne, inArray, asc, gte, lte } from 'drizzle-orm';
 import { getTenantDb } from '../../../../../utils/tenant-context';
+import { orderCodeSql } from '../../shared/order-code.service';
 
 // ─── Liquidación de cajero (por turno) ──────────────────────────────────────
 // Solo lectura. Arma, a partir del libro de caja (cash_movements, valores congelados al cobrar)
@@ -83,7 +85,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
 
   // Libro de caja del turno
   const movements = await db
-    .select({ movement: cashMovements, trackingCode: orders.trackingCode, orderTotal: orders.total, orderSessionId: orders.cashSessionId })
+    .select({ movement: cashMovements, trackingCode: orderCodeSql(orders.trackingCode, cashMovements.orderId, cashMovements.splitId), orderTotal: orders.total, orderSessionId: orders.cashSessionId })
     .from(cashMovements)
     .leftJoin(orders, eq(cashMovements.orderId, orders.id))
     .where(eq(cashMovements.sessionId, sessionId))
@@ -102,10 +104,10 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
 
   const docs: (Document & { trackingCode: string | null; orderSessionId: number | null })[] = orderIds.length
     ? await db
-      .select({ doc: billingDocuments, trackingCode: orders.trackingCode, orderSessionId: orders.cashSessionId })
+      .select({ doc: billingDocuments, trackingCode: orderCodeSql(orders.trackingCode, billingDocuments.orderId, billingDocuments.splitId), orderSessionId: orders.cashSessionId })
       .from(billingDocuments)
       .innerJoin(orders, eq(billingDocuments.orderId, orders.id))
-      .where(and(inArray(billingDocuments.orderId, orderIds), ne(billingDocuments.documentType, 'nota_de_credito')))
+      .where(and(inArray(billingDocuments.orderId, orderIds), ne(billingDocuments.documentType, 'nota_de_credito'), ne(billingDocuments.documentType, 'cortesia')))
       .orderBy(asc(billingDocuments.series), asc(billingDocuments.sequential))
       .then((rows) => rows.map((r) => ({ ...r.doc, trackingCode: r.trackingCode, orderSessionId: r.orderSessionId })))
     : [];
@@ -113,7 +115,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
   // Notas de crédito emitidas durante el turno con una serie de su caja
   const creditNoteDocs: typeof docs = session.registerId != null && session.openedAt
     ? await db
-      .select({ doc: billingDocuments, trackingCode: orders.trackingCode, orderSessionId: orders.cashSessionId })
+      .select({ doc: billingDocuments, trackingCode: orderCodeSql(orders.trackingCode, billingDocuments.orderId, billingDocuments.splitId), orderSessionId: orders.cashSessionId })
       .from(billingDocuments)
       .innerJoin(cashRegisterDocumentSeries, eq(billingDocuments.seriesId, cashRegisterDocumentSeries.id))
       .leftJoin(orders, eq(billingDocuments.orderId, orders.id))
@@ -181,13 +183,70 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
 
   const matchesUser = (name: string | null) => !user || (name ?? '') === user;
 
+  // Reversos (anular el comprobante de un cobro): cada uno anula el cobro MÁS ANTIGUO aún vigente de
+  // su pedido/cuenta (misma regla que unreversedSaleIncomes). El cobro revertido y su reverso no
+  // cuentan como cobrado ni como egreso: así una cuenta anulada y vuelta a cobrar no se duplica.
+  const reversedIncomeIds = new Set<number>();
+  const matchedReversalIds = new Set<number>();
+  {
+    const byId = (a: Movement, b: Movement) => a.id - b.id;
+    const incByKey = new Map<string, Movement[]>();
+    const revByKey = new Map<string, Movement[]>();
+    for (const { movement: m } of movements) {
+      if (!m.orderId) continue;
+      const key = docKey(m.orderId, m.splitId);
+      if (m.movementType === 'income' && m.reference !== 'cambio_forma_pago') incByKey.set(key, [...(incByKey.get(key) ?? []), m]);
+      else if (m.movementType === 'expense' && m.reference === 'reverso') revByKey.set(key, [...(revByKey.get(key) ?? []), m]);
+    }
+    for (const [key, revs] of revByKey) {
+      const incomes = [...(incByKey.get(key) ?? [])].sort(byId);
+      const sortedRevs = [...revs].sort(byId);
+      const n = Math.min(incomes.length, sortedRevs.length);
+      for (let i = 0; i < n; i++) {
+        reversedIncomeIds.add(incomes[i].id);
+        matchedReversalIds.add(sortedRevs[i].id);
+      }
+    }
+  }
+
+  // Comprobante de cada cobro: el del mismo pedido/cuenta (anulado si el cobro fue revertido,
+  // vigente si no), emitido más cerca del momento del cobro
+  const docsByKey = new Map<string, Document[]>();
+  for (const d of docs) {
+    if (d.documentType === 'nota_de_credito') continue;
+    const key = docKey(d.orderId, d.splitId);
+    docsByKey.set(key, [...(docsByKey.get(key) ?? []), d]);
+  }
+  const docForMovement = (m: Movement): Document | null => {
+    if (!m.orderId) return null;
+    const list = docsByKey.get(docKey(m.orderId, m.splitId)) ?? docsByKey.get(docKey(m.orderId, null));
+    if (!list?.length) return null;
+    const wantVoided = reversedIncomeIds.has(m.id);
+    const pool = list.filter((d) => (d.status === 'voided') === wantVoided);
+    const candidates = pool.length ? pool : list;
+    const at = m.createdAt ? new Date(m.createdAt).getTime() : 0;
+    return candidates.reduce((best, d) => {
+      const dist = Math.abs((d.issuedAt ? new Date(d.issuedAt).getTime() : 0) - at);
+      const bestDist = Math.abs((best.issuedAt ? new Date(best.issuedAt).getTime() : 0) - at);
+      return dist < bestDist ? d : best;
+    });
+  };
+
   // ── 00 Documentos generados ──
-  const paidAtByKey = new Map<string, { at: Date | null; amount: number }>();
+  // Cobrado por documento (propina incluida) y la propina aparte, para que Venta + Propina = Cobrado.
+  // Cada cobro suma solo a SU comprobante (una cuenta anulada y vuelta a cobrar tiene dos).
+  const paidByDocId = new Map<number, { at: Date | null; amount: number; tip: number }>();
   for (const m of movements) {
     if (m.movement.movementType !== 'income' || !m.movement.orderId) continue;
-    const key = docKey(m.movement.orderId, m.movement.splitId);
-    const prev = paidAtByKey.get(key);
-    paidAtByKey.set(key, { at: prev?.at ?? m.movement.createdAt, amount: round2((prev?.amount ?? 0) + toNum(m.movement.amount)) });
+    const doc = docForMovement(m.movement);
+    if (!doc) continue;
+    const key = doc.id;
+    const prev = paidByDocId.get(key);
+    paidByDocId.set(key, {
+      at: prev?.at ?? m.movement.createdAt,
+      amount: round2((prev?.amount ?? 0) + toNum(m.movement.amount)),
+      tip: round2((prev?.tip ?? 0) + toNum(m.movement.tipAmount)),
+    });
   }
   const sessionDocs = [...docs.filter(belongs), ...creditNoteDocs]
     .map((d) => ({ ...d, user: d.documentType === 'nota_de_credito' ? userOf(null, null, d.createdBy) : userOf(d.orderId, d.splitId, d.createdBy) }));
@@ -196,7 +255,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
   const documentRows = sessionDocs
     .filter((d) => matchesUser(d.user))
     .map((d) => {
-      const paid = paidAtByKey.get(docKey(d.orderId, d.splitId)) ?? (d.splitId == null ? null : paidAtByKey.get(docKey(d.orderId, null)));
+      const paid = paidByDocId.get(d.id) ?? null;
       return {
         id: d.id,
         documentType: d.documentType,
@@ -207,6 +266,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
         taxAmount: toNum(d.taxAmount),
         paidAt: paid?.at ?? null,
         paidAmount: paid?.amount ?? null,
+        paidTip: paid?.tip ?? null,
         user: d.user,
         status: d.status,
         paymentPending: d.paymentPending && !d.paymentCollectedAt,
@@ -220,6 +280,8 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
   const groups = new Map<string, LiquidationMethodGroup>();
   for (const { movement: m, trackingCode, orderTotal } of movements) {
     if (m.movementType !== 'income' || !m.orderId) continue;
+    // Cobro revertido (comprobante anulado): no es cobrado; el documento figura como ANULADO
+    if (reversedIncomeIds.has(m.id)) continue;
     const payer = userOf(m.orderId, m.splitId, m.createdBy);
     if (payer) users.add(payer);
     if (!matchesUser(payer)) continue;
@@ -227,7 +289,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     const cash = isCashMovement(m);
     const key = `${cash ? 1 : 0}:${method.toLowerCase()}`;
     const group = groups.get(key) ?? { method, isCash: cash, count: 0, amount: 0, tips: 0, retention: 0, net: 0, rows: [] };
-    const doc = docFor(m.orderId, m.splitId);
+    const doc = docForMovement(m);
     const amount = toNum(m.amount);
     const tip = toNum(m.tipAmount);
     const retention = toNum(m.retentionAmount);
@@ -255,6 +317,8 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
   // ── Egresos e ingresos manuales (recibos) ──
   const manual = movements
     .filter(({ movement: m }) => !m.orderId || m.movementType !== 'income')
+    // El reverso de un cobro de este turno no es un egreso: se anula con su cobro
+    .filter(({ movement: m }) => !matchedReversalIds.has(m.id))
     .filter(({ movement: m }) => {
       const who = userOf(null, null, m.createdBy);
       if (who) users.add(who);
@@ -311,9 +375,18 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     };
   });
 
+  // ── Cortesías del turno (documento interno CT): informativas, no suman a ventas ni a caja ──
+  const courtesyData = await getSessionCourtesies(sessionId);
+  const courtesies = courtesyData.rows.filter((r) => matchesUser(r.user));
+  for (const c of courtesyData.rows) if (c.user) users.add(c.user);
+
   // ── Correlativos por serie ──
   const bySeries = new Map<string, { documentType: string; series: string; from: string; to: string; fromSeq: number; toSeq: number; issued: number; voided: number }>();
-  for (const d of sessionDocs) {
+  const courtesySeriesDocs = courtesyData.rows.map((c) => {
+    const [series, seq] = c.documentNumber.split('-');
+    return { series, sequential: Number(seq), documentNumber: c.documentNumber, documentType: 'cortesia', status: c.status };
+  });
+  for (const d of [...sessionDocs, ...courtesySeriesDocs]) {
     const entry = bySeries.get(d.series) ?? {
       documentType: d.documentType, series: d.series, from: d.documentNumber, to: d.documentNumber,
       fromSeq: d.sequential, toSeq: d.sequential, issued: 0, voided: 0,
@@ -352,6 +425,10 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     creditNotes: { count: creditNotes.length, total: sum(creditNotes, (d) => d.total) },
     pendingPayment: { count: pending.length, total: sum(pending, (d) => d.total) },
     discounts: { count: discounts.length, total: sum(discounts, (d) => d.amount) },
+    courtesies: {
+      count: courtesies.filter((c) => c.status === 'issued').length,
+      amount: sum(courtesies.filter((c) => c.status === 'issued'), (c) => c.amount),
+    },
     expenses: sum(expenses, (e) => e.amount),
     manualIncomes: sum(incomes, (e) => e.amount),
     // Arqueo del turno completo (no depende del filtro de usuario)
@@ -383,6 +460,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     expenses,
     incomes,
     discounts,
+    courtesies,
     otherShiftOrders,
     correlatives,
     summary,
@@ -454,6 +532,8 @@ export async function getCashierLiquidation(params: { userId: number; branchId: 
         tips: t.summary.tips,
         retention: t.summary.retention,
         expenses: t.summary.expenses,
+        courtesiesCount: t.summary.courtesies.count,
+        courtesiesAmount: t.summary.courtesies.amount,
       },
     })),
     byMethod: [...byMethod.values()].sort((a, b) => Number(b.isCash) - Number(a.isCash) || b.amount - a.amount),
@@ -466,6 +546,8 @@ export async function getCashierLiquidation(params: { userId: number; branchId: 
       tips: sumT((t) => t.summary.tips),
       retention: sumT((t) => t.summary.retention),
       expenses: sumT((t) => t.summary.expenses),
+      courtesiesCount: sumT((t) => t.summary.courtesies.count),
+      courtesiesAmount: sumT((t) => t.summary.courtesies.amount),
     },
   };
 }

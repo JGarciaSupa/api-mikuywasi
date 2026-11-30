@@ -1,4 +1,4 @@
-import { orders, orderItems, orderItemExtras, productExtras, customers, customerContacts, customerAddresses, cashSessions, cashRegisters, users, billingDocuments, billingDocumentLines, tables, ordersItemsDeleted, orderPayments, paymentMethods, orderSplits } from '../../../../../db/tenant/schema';
+import { orders, orderItems, orderItemExtras, productExtras, customers, customerContacts, customerAddresses, cashSessions, cashRegisters, users, billingDocuments, billingDocumentLines, tables, ordersItemsDeleted, orderPayments, paymentMethods, orderSplits, salesChannels } from '../../../../../db/tenant/schema';
 
 import { eq, and, desc, asc, sql, count, like, or, gte, lte, inArray, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
@@ -54,6 +54,8 @@ export interface GetOrdersFilters {
   // (vía cash_sessions.userId). El controller solo lo pasa cuando el usuario NO
   // tiene el permiso administracion.ver_todos_los_pedidos. Sin él, se ve todo.
   visibilityUserId?: number;
+  // Turno: pedidos generados (cash_session_id) o cobrados (collected_session_id) en ese turno
+  sessionId?: number;
 }
 
 /**
@@ -70,7 +72,8 @@ export const getOrders = async (filters: GetOrdersFilters) => {
     startDate,
     endDate,
     branchId,
-    visibilityUserId
+    visibilityUserId,
+    sessionId
   } = filters;
 
   const offset = (page - 1) * limit;
@@ -99,6 +102,10 @@ export const getOrders = async (filters: GetOrdersFilters) => {
     const end = new Date(endDate);
     end.setHours(23, 59, 59, 999);
     conditions.push(lte(orders.createdAt, end));
+  }
+
+  if (sessionId) {
+    conditions.push(or(eq(orders.cashSessionId, sessionId), eq(orders.collectedSessionId, sessionId))!);
   }
 
   if (search) {
@@ -468,6 +475,37 @@ export const updateOrderWaiter = async (id: string, waiterId: number | null) => 
     .where(and(eq(orders.id, id)))
     .returning();
 
+  return updated;
+};
+
+/**
+ * Corregir los comensales (pax) de un pedido abierto. Si el canal exige pax, al menos 1 adulto.
+ */
+export const updateOrderPax = async (id: string, paxAdults: number | null, paxChildren: number | null) => {
+  const db = getTenantDb();
+  await assertOrderNotTransferred(db, id);
+
+  const [order] = await db
+    .select({ id: orders.id, status: orders.status, salesChannelId: orders.salesChannelId })
+    .from(orders)
+    .where(eq(orders.id, id));
+  if (!order) return null;
+  if (order.status === 'completed' || order.status === 'cancelled') {
+    throw new Error('Solo se pueden editar los comensales de un pedido abierto');
+  }
+  if (order.salesChannelId != null && (!paxAdults || paxAdults < 1)) {
+    const [channel] = await db
+      .select({ requirePax: salesChannels.requirePax })
+      .from(salesChannels)
+      .where(eq(salesChannels.id, order.salesChannelId));
+    if (channel?.requirePax) throw new Error('Indica al menos un comensal adulto');
+  }
+
+  const [updated] = await db
+    .update(orders)
+    .set({ paxAdults: paxAdults || null, paxChildren: paxChildren || null, updatedAt: new Date() })
+    .where(eq(orders.id, id))
+    .returning();
   return updated;
 };
 

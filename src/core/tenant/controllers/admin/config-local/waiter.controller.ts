@@ -6,6 +6,7 @@ import * as waiterOrderService from '../../../services/admin/config-local/waiter
 import * as orderService from '../../../services/admin/documents/order.service';
 import * as cashService from '../../../services/admin/documents/cash.service';
 import { getAuditActor } from '@/utils/helpers';
+import { hasPermission } from '@/utils/permissions';
 import { ownTablesScope } from '../../../middleware/waiter-scope.middleware';
 
 /**
@@ -182,10 +183,15 @@ export const cancelOrderController = async (c: Context) => {
       return c.json({ success: false, message: 'ID de pedido requerido' }, 400);
     }
     const body = await c.req.json().catch(() => ({}));
+    // Sin permiso para anular pedidos: se puede igual con la autorización de un supervisor
+    const canCancel = hasPermission(c, 'mozo.cancelar_pedido') || hasPermission(c, 'pedidos.anular');
     const result = await waiterOrderService.cancelOrder(orderId, getAuditActor(c), {
       reasonId: body?.reasonId ? Number(body.reasonId) : undefined,
       motivo: body?.motivo,
       password: body?.password,
+      authCode: typeof body?.authCode === 'string' ? body.authCode : undefined,
+      skipPassword: hasPermission(c, 'seguridad.anular_sin_contrasena'),
+      requireAuthorization: !canCancel,
     });
     return c.json({ success: true, data: result });
   } catch (error: any) {
@@ -214,6 +220,8 @@ export const annulOrderItemController = async (c: Context) => {
       reasonId: body?.reasonId ? Number(body.reasonId) : undefined,
       motivo: body?.motivo,
       password: body?.password,
+      authCode: typeof body?.authCode === 'string' ? body.authCode : undefined,
+      skipPassword: hasPermission(c, 'seguridad.anular_sin_contrasena'),
     }, body?.quantity != null ? Number(body.quantity) : undefined);
     return c.json({ success: true, data: result });
   } catch (error: any) {
@@ -290,6 +298,37 @@ export const updateWaiterOrderWaiterController = async (c: Context) => {
     return c.json({ success: true, data: updated });
   } catch (error: any) {
     return c.json({ success: false, message: safeMessage(error, 'Error al actualizar el mozo del pedido') }, 500);
+  }
+};
+
+/**
+ * PATCH /api/admin/waiter/orders/:id/pax  { paxAdults, paxChildren? }
+ * Corregir los comensales de un pedido abierto.
+ */
+export const updateWaiterOrderPaxController = async (c: Context) => {
+  try {
+    const orderId = c.req.param('id');
+    if (!orderId) {
+      return c.json({ success: false, message: 'ID de pedido requerido' }, 400);
+    }
+    const body = await c.req.json().catch(() => ({}));
+    const toPax = (v: unknown) => (v == null || v === '' ? null : Number(v));
+    const paxAdults = toPax(body?.paxAdults);
+    const paxChildren = toPax(body?.paxChildren);
+    for (const v of [paxAdults, paxChildren]) {
+      if (v != null && (!Number.isInteger(v) || v < 0 || v > 999)) {
+        return c.json({ success: false, message: 'Los comensales deben ser números enteros entre 0 y 999' }, 400);
+      }
+    }
+    const updated = await orderService.updateOrderPax(orderId, paxAdults, paxChildren);
+    if (!updated) {
+      return c.json({ success: false, message: 'Pedido no encontrado' }, 404);
+    }
+    return c.json({ success: true, data: updated, message: 'Comensales actualizados' });
+  } catch (error: any) {
+    const msg = safeMessage(error, 'Error al actualizar los comensales del pedido');
+    const status = /comensal|pedido abierto|transferido/i.test(msg) ? 422 : 500;
+    return c.json({ success: false, message: msg }, status);
   }
 };
 

@@ -1,6 +1,6 @@
 import { relations } from 'drizzle-orm';
-import { pgTable, serial, text, decimal, integer, timestamp, index, varchar, boolean, uniqueIndex } from 'drizzle-orm/pg-core';
-import { orders, orderSplits, orderItems, products, branches, paymentMethods } from './core';
+import { pgTable, serial, text, decimal, integer, timestamp, index, varchar, boolean, uniqueIndex, jsonb } from 'drizzle-orm/pg-core';
+import { orders, orderSplits, orderItems, products, branches, paymentMethods, users } from './core';
 import { cashRegisters } from './warehouse';
 
 // 🧾 FACTURACIÓN — SERIES Y DOCUMENTOS DE VENTA
@@ -32,7 +32,7 @@ export const billingDocuments = pgTable('billing_documents', {
 	splitId: integer('split_id').references(() => orderSplits.id),
 	seriesId: integer('series_id').notNull().references(() => cashRegisterDocumentSeries.id),
 	documentType: varchar('document_type', { length: 20,
-		enum: ['factura', 'boleta', 'nota_de_venta', 'nota_de_credito'] as const }).notNull(),
+		enum: ['factura', 'boleta', 'nota_de_venta', 'nota_de_credito', 'cortesia'] as const }).notNull(),
 	series: varchar('series', { length: 10 }).notNull(),
 	sequential: integer('sequential').notNull(),
 	documentNumber: varchar('document_number', { length: 20 }).notNull().unique(),
@@ -71,6 +71,10 @@ export const billingDocuments = pgTable('billing_documents', {
 
 	// Pago pendiente: marca interna (no SUNAT, no caja) de que el cliente se llevó la venta
 	// sin pagar por un acuerdo con el dueño. Se resuelve a mano con "Marcar como cobrado".
+	// Documento interno de cortesía (document_type 'cortesia'): total 0; valor de referencia y
+	// motivo de lo regalado. No va a SUNAT ni suma a ventas ni a caja.
+	courtesyAmount: decimal('courtesy_amount', { precision: 12, scale: 2 }).default('0.00').notNull(),
+	courtesyMotivo: varchar('courtesy_motivo', { length: 200 }),
 	paymentPending: boolean('payment_pending').default(false).notNull(),
 	paymentPendingNote: varchar('payment_pending_note', { length: 200 }),
 	paymentCollectedAt: timestamp('payment_collected_at', { withTimezone: true }),
@@ -123,6 +127,35 @@ export const billingDocumentLines = pgTable('billing_document_lines', {
 }, (table) => ({
 	docIdx: index('billing_doc_lines_doc_idx').on(table.documentId),
 	orderItemUniqueIdx: uniqueIndex('billing_doc_lines_order_item_unique_idx').on(table.orderItemId),
+}));
+
+// Autorización remota de una anulación (pedido, producto enviado o comprobante): el supervisor valida
+// su contraseña en su celular (enlace con token) y la API genera un código de 6 dígitos de un solo uso,
+// válido solo para esa anulación y para quien la pidió. Mismo modelo que cash_close_authorizations.
+export const voidAuthorizations = pgTable('void_authorizations', {
+	id: serial('id').primaryKey(),
+	// courtesy = cortesía (pedido o producto); discount = descuento del pedido. varchar sin CHECK: no requiere migración
+	type: varchar('type', { length: 20, enum: ['order', 'item', 'document', 'courtesy', 'discount'] as const }).notNull(),
+	orderId: varchar('order_id', { length: 12 }).references(() => orders.id),
+	orderItemId: integer('order_item_id').references(() => orderItems.id),
+	documentId: integer('document_id').references(() => billingDocuments.id),
+	branchId: integer('branch_id').notNull().references(() => branches.id),
+	// Lo que ve el supervisor al aprobar (pedido, producto, cantidad, importe, motivo)
+	summary: jsonb('summary').$type<Record<string, unknown>>(),
+	requestTokenHash: varchar('request_token_hash', { length: 64 }).notNull(),
+	requestedById: integer('requested_by_id').references(() => users.id),
+	status: varchar('status', { length: 20, enum: ['pending', 'approved', 'used', 'locked'] as const }).notNull().default('pending'),
+	codeHash: varchar('code_hash', { length: 64 }),
+	approvedById: integer('approved_by_id').references(() => users.id),
+	approvedAt: timestamp('approved_at', { withTimezone: true }),
+	usedAt: timestamp('used_at', { withTimezone: true }),
+	failedAttempts: integer('failed_attempts').notNull().default(0),
+	expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+}, (table) => ({
+	requestTokenHashUnique: uniqueIndex('void_authorizations_request_token_hash_idx').on(table.requestTokenHash),
+	orderIdx: index('void_authorizations_order_idx').on(table.orderId),
+	documentIdx: index('void_authorizations_document_idx').on(table.documentId),
 }));
 
 // ── Relations Billing ────────────────────────────────────────────────────────

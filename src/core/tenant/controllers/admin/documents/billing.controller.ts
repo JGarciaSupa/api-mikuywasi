@@ -141,6 +141,7 @@ export const listDocumentsController = async (c: Context) => {
       buyerDoc: q.buyerDoc,
       search: q.search,
       paymentPending: q.paymentPending === 'true',
+      sessionId: q.sessionId && Number.isInteger(Number(q.sessionId)) ? Number(q.sessionId) : undefined,
     });
     return c.json({ success: true, ...result });
   } catch (error: any) {
@@ -234,12 +235,16 @@ export const createDocumentController = async (c: Context) => {
 export const voidDocumentController = async (c: Context) => {
   try {
     const id = Number(c.req.param('id'));
-    const { reason, cancelOrder, password } = await c.req.json();
+    const { reason, cancelOrder, password, authCode } = await c.req.json();
     if (cancelOrder === true && !hasPermission(c, 'pedidos.anular') && !hasPermission(c, 'mozo.cancelar_pedido')) {
       return c.json({ success: false, message: 'No tienes permisos para anular también el pedido' }, 403);
     }
     const actor = getAuditActor(c);
-    const updated = await billingService.voidDocument(id, reason, cancelOrder === true, password, actor);
+    // Sin facturacion.anular se puede anular igual con la autorización de un supervisor
+    const updated = await billingService.voidDocument(
+      id, reason, cancelOrder === true, password, actor, hasPermission(c, 'seguridad.anular_sin_contrasena'),
+      typeof authCode === 'string' ? authCode : undefined, !hasPermission(c, 'facturacion.anular'),
+    );
     // El service ya escribe su propio registro (VOID) en audit_log
     c.set('auditLogged', true);
     return c.json({ success: true, data: updated });
@@ -247,7 +252,7 @@ export const voidDocumentController = async (c: Context) => {
     const status =
       error.message?.includes('no encontrado') ? 404 :
         error.message?.includes('Contraseña') || error.message?.includes('autorizado') ? 403 :
-          error.message?.includes('No se puede') ? 422 :
+          error.message?.includes('No se puede') || error.message?.includes('acompaña al comprobante') ? 422 :
             error.message?.includes('motivo') ? 400 :
               500;
     return c.json({ success: false, message: safeMessage(error, 'Error al anular documento') }, status as any);

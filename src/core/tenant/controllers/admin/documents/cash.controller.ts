@@ -5,6 +5,8 @@ import { hasPermission, getCurrentUserId } from '@/utils/permissions';
 import { PlanLimitError } from '../../../services/shared/plan-limits.service';
 import { parseGeo } from '@/utils/geo';
 import { TerminalRequiredError } from '../../../services/admin/documents/cash-terminals.service';
+import { sendCloseReportEmail } from '../../../services/admin/documents/cash-report-email.service';
+import { MailError } from '@/utils/mailer';
 
 // Retira los campos contables sensibles de una sesión para usuarios sin caja.ver_contabilidad.
 function stripAccountingFields<T extends Record<string, unknown>>(session: T) {
@@ -68,6 +70,9 @@ export const updateCashRegister = async (c: Context) => {
       name: body.name?.trim(),
       isActive: body.isActive !== undefined ? !!body.isActive : undefined,
       exchangeRate: body.exchangeRate !== undefined ? parseFloat(body.exchangeRate) : undefined,
+      reportPrinterId: body.reportPrinterId === undefined ? undefined
+        : body.reportPrinterId === null || body.reportPrinterId === '' ? null : Number(body.reportPrinterId),
+      reportEmails: body.reportEmails,
     });
     return c.json({ success: true, message: 'Caja actualizada', data });
   } catch (e) {
@@ -205,6 +210,46 @@ export const openCashSession = async (c: Context) => {
   }
 };
 
+// POST /cash/sessions/:id/close/verify-authorization — valida la contraseña o el código de
+// autorización del cierre con pedidos abiertos, sin consumirlo (antes de imprimir el arqueo)
+export const verifyCloseAuthorization = async (c: Context) => {
+  try {
+    const id = parseInt(c.req.param('id') || '0');
+    const body = await c.req.json();
+    const data = await cash.verifyCloseAuthorization(id, {
+      password: typeof body.password === 'string' ? body.password : undefined,
+      authCode: typeof body.authCode === 'string' ? body.authCode : undefined,
+    });
+    return c.json({ success: true, message: 'Autorización válida', data });
+  } catch (e) {
+    if (e instanceof cash.OpenOrdersOnCloseError) {
+      return c.json({ success: false, message: e.message, requiresAuthorization: true }, 403);
+    }
+    const msg = e instanceof Error ? e.message : '';
+    if (msg === 'Sesión no encontrada') return c.json({ success: false, message: msg }, 404);
+    if (msg === 'La sesión ya está cerrada') return c.json({ success: false, message: msg }, 409);
+    return jsonError(c, e, 'Error al validar la autorización');
+  }
+};
+
+// GET /cash/sessions/:id/close-count — modo del cierre (a ciegas / declarado) y medios de pago a
+// contar; en modo declarado incluye los montos registrados aunque no se tenga caja.ver_contabilidad.
+export const getCloseCountSummary = async (c: Context) => {
+  try {
+    const id = parseInt(c.req.param('id') || '0');
+    const session = await cash.getCashSessionById(id);
+    if (!session) return c.json({ success: false, message: 'Sesión no encontrada' }, 404);
+    const currentUserId = getCurrentUserId(c);
+    if (!hasPermission(c, 'caja.ver_todos_turnos') && session.userId !== currentUserId && !(await cash.isSessionParticipant(id, currentUserId))) {
+      return c.json({ success: false, message: 'No tienes acceso a esta sesión' }, 403);
+    }
+    const data = await cash.getCloseCountSummary(id);
+    return c.json({ success: true, data });
+  } catch (e) {
+    return jsonError(c, e, 'Error al obtener el conteo del cierre');
+  }
+};
+
 export const closeCashSession = async (c: Context) => {
   try {
     const id = parseInt(c.req.param('id') || '0');
@@ -216,6 +261,9 @@ export const closeCashSession = async (c: Context) => {
         notes: body.notes,
         password: body.password,
         authCode: typeof body.authCode === 'string' ? body.authCode : undefined,
+        counted: Array.isArray(body.counted)
+          ? body.counted.map((x: { method?: unknown; amount?: unknown }) => ({ method: String(x?.method ?? ''), amount: Number(x?.amount) }))
+          : undefined,
         geo: parseGeo(body.geo),
         terminalToken: c.req.header('X-Cash-Terminal') ?? null,
         canOperateAnyRegister: hasPermission(c, 'caja.gestionar_cajas'),
@@ -267,6 +315,7 @@ export const addCashMovement = async (c: Context) => {
         paymentMethod: body.paymentMethod,
         orderId: body.orderId,
         reference: body.reference,
+        reasonId: body.reasonId != null && body.reasonId !== '' ? Number(body.reasonId) : undefined,
       },
       getAuditActor(c)
     );
@@ -276,3 +325,34 @@ export const addCashMovement = async (c: Context) => {
   }
 };
 
+
+// POST /cash/sessions/:id/email-report — multipart con los PDF del cierre (campo "files").
+// Los destinatarios son los correos configurados en la caja del turno.
+export const emailCloseReport = async (c: Context) => {
+  try {
+    const id = parseInt(c.req.param('id') || '0');
+    const session = await cash.getCashSessionById(id);
+    if (!session) return c.json({ success: false, message: 'Sesión no encontrada' }, 404);
+    const currentUserId = getCurrentUserId(c);
+    if (!hasPermission(c, 'caja.ver_todos_turnos') && session.userId !== currentUserId && !(await cash.isSessionParticipant(id, currentUserId))) {
+      return c.json({ success: false, message: 'No tienes acceso a esta sesión' }, 403);
+    }
+    const body = await c.req.parseBody({ all: true });
+    const raw = body['files'];
+    const files = (Array.isArray(raw) ? raw : raw ? [raw] : []).filter((f): f is File => f instanceof File);
+    const attachments = await Promise.all(files.map(async (f) => ({
+      filename: f.name || 'reporte.pdf',
+      content: Buffer.from(await f.arrayBuffer()),
+      contentType: 'application/pdf',
+    })));
+    const data = await sendCloseReportEmail(id, attachments, getAuditActor(c));
+    c.set('auditLogged', true);
+    return c.json({ success: true, message: `Reportes enviados a ${data.sentTo.join(', ')}`, data });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '';
+    if (e instanceof MailError || /correo de envío|no tiene correos|aún no está cerrado|no es un PDF|supera|Máximo|No se recibieron/.test(msg)) {
+      return c.json({ success: false, message: msg }, 422);
+    }
+    return jsonError(c, e, 'Error al enviar los reportes por correo');
+  }
+};

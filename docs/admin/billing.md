@@ -3,6 +3,10 @@
 > Documento parcial: por ahora solo describe el endpoint `/receipt`. El resto de
 > rutas de facturación está en `src/core/tenant/routes/admin/documents/billing/index.ts`.
 
+## GET `/api/billing/documents` — filtro por turno
+
+`sessionId` (opcional): comprobantes cobrados en ese turno (misma regla que la columna "Turno": turno del primer ingreso en caja del pedido/cuenta, o `orders.collected_session_id`).
+
 ## GET `/api/billing/documents/:id/receipt`
 
 Datos enriquecidos para generar en el frontend el PDF A4 (`ComprobantePDF`) y el ticket térmico.
@@ -18,6 +22,11 @@ Datos enriquecidos para generar en el frontend el PDF A4 (`ComprobantePDF`) y el
   "data": {
     "document": { /* fila de billing_documents (incluye emisorRuc, emisorName, emisorAddress) */ },
     "lines": [ /* billing_document_lines + taxes (desglose por impuesto) */ ],
+    // Nota de venta: si la línea no trae alternativesDesc, se completa con los extras del ítem agrupados
+    // como en la comanda ("Presentación: Cono · Salsa: Fudge"). Boleta/factura: tal cual se guardó (= XML).
+    // Solo nota de venta del pedido completo: productos en cortesía (precio 0, no forman parte del total).
+    // En boleta/factura va [] (la representación impresa debe coincidir con el XML de SUNAT).
+    "courtesyLines": [ { "quantity": 1, "productName": "…", "shortName": null, "notes": null, "courtesyAmount": "48.00", "courtesyMotivo": "…" } ],
     "taxBreakdown": [ /* totales por impuesto */ ],
     "emisor": { "ruc": "20123456789", "name": "RAZÓN SOCIAL", "address": "…", "logoUrl": "https://…" | null },
     "branch": { "name": "…", "phone": null, "email": null, "address": "…" },
@@ -99,6 +108,7 @@ Solo para el pedido completo (no con `splitId`). Sin permiso → 403; sucursal s
 
 `POST /api/billing/documents/:id/void` — cuerpo `{ reason, cancelOrder?, password? }` (sin cambios de contrato).
 
+- Sin `cancelOrder`, el pedido se reactiva para volver a cobrarse: pedido completo → `unpaid` y activo; **cuenta dividida** → la cuenta vuelve a `unpaid`, el pago del pedido se recalcula (`unpaid`/`review_pending`) y, si el pedido estaba `completed`, vuelve a `confirmed` (mesa) o `ready_for_pickup` con la mesa ocupada.
 - `reason` es texto: el admin lo arma con un motivo del catálogo `reasons` de tipo `document_void` (o «Otro» libre) más un detalle opcional.
 - Al anular se guarda `billing_documents.voided_by` (nombre del usuario que anuló, migración `0093`), junto a `voided_at` y `voided_reason`. Los listados (`GET /api/billing/documents`) y el detalle del pedido lo devuelven como `voidedBy` (`null` en anulaciones anteriores a la migración).
 - Auditoría: la anulación queda en `audit_log` con `operation = 'VOID'`, módulo `facturacion`, usuario e IP. El middleware de auditoría registra además como `VOID` cualquier mutación cuya ruta termine en `/void`, `/cancel` o `/annul` (pedidos, ítems y documentos de almacén), para poder filtrar todas las anulaciones.

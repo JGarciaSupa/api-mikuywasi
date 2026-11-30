@@ -7,6 +7,9 @@ import {
   brands,
   orders,
   orderItems,
+  orderItemExtras,
+  productExtras,
+  productExtraGroups,
   orderSplits,
   orderPayments,
   tables,
@@ -21,16 +24,18 @@ import { toNum, roundMoney } from '../warehouse/shared/numbers';
 import { resolveFacturadorConfig } from '../../../../../utils/resolve-facturador-config';
 import { emitirComprobante, emitirNotaCredito, obtenerEmpresa, obtenerPdfBuffer, diagnosticarEmision, type CodigoMotivoNC } from '../../../../../utils/facturador-client';
 import { getActiveSessionForUser, getActiveSessionForUserInBranch, reverseOrderSaleMovement, reverseSplitSaleIncome } from './cash.service';
-import { authorizeByPassword } from './security-auth.service';
+import { authorizeVoid } from './void-authorizations.service';
 import { syncOrderPaymentStatus } from './order-splits.service';
 import { writeAuditLog } from '../warehouse/shared/audit.service';
 import type { AuditActor } from '../warehouse/types';
 import { resolveForRegister } from '../config-local/activation.service';
 import { resolveSeriesForRegister, listAvailableDocumentTypesForRegister, type DocumentType as SeriesDocumentType, documentTypeFromReceiptCode } from './billing-series.service';
+import { createCourtesyDocument, revertOrderCourtesy, revertSplitCourtesy, issuedCourtesyDocumentIds } from './courtesy.service';
 import { type TaxConfig, type TaxSnapshotEntry, DEFAULT_BRANCH_TAXES, aggregateTaxBreakdown, isFixedTax, isServiceChargeTax, resolveLineTaxes, resolveTipoAfectacion } from '../../shared/taxes.service';
 import { buildSunatCargos, buildSunatDetalle, buildSunatTotales } from './sunat-payload';
 import { masterDb } from '../../../../../db';
 import { countries, identityDocumentTypes } from '../../../../../db/master/schema';
+import { orderCodeSql, orderCodeWithSplit } from '../../shared/order-code.service';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -70,6 +75,8 @@ export interface ListDocumentsFilters {
   search?: string;
   // true = solo comprobantes con pago pendiente aún no cobrado
   paymentPending?: boolean;
+  // Turno donde se cobró el comprobante (misma regla que la columna "Turno" del listado)
+  sessionId?: number;
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -412,7 +419,8 @@ async function resolveAmountSplitLineCalcs(
   if (amount <= 0) return [];
 
   const [order] = await db.select().from(orders).where(eq(orders.id, split.orderId));
-  const items = await db.select().from(orderItems).where(and(eq(orderItems.orderId, split.orderId), isNull(orderItems.deletedAt)));
+  const items = (await db.select().from(orderItems).where(and(eq(orderItems.orderId, split.orderId), isNull(orderItems.deletedAt))))
+    .filter((i) => !i.isCourtesy);
 
   // Grupos por combinación de impuestos activos; las bolsas aparte, por producto
   const groups = new Map<string, { gross: number; config: TaxConfig[] }>();
@@ -509,7 +517,7 @@ interface EmisorSnapshot {
   logoUrl: string | null;
 }
 
-async function resolveEmisor(db: ReturnType<typeof getTenantDb>, branchId: number): Promise<EmisorSnapshot> {
+export async function resolveEmisor(db: ReturnType<typeof getTenantDb>, branchId: number): Promise<EmisorSnapshot> {
   const [brand] = await db.select({ logo: brands.logo, name: brands.name }).from(brands).limit(1);
 
   // 1. Intentar resolver desde el facturador si la sucursal tiene facturador configurado
@@ -638,7 +646,8 @@ export async function previewDocument(
   const priceInclTax = docType === 'boleta' || docType === 'nota_de_venta';
   const taxRate = toNum(resolvedSeries.taxRate);
 
-  let lineCalcs = ois.map((oi) => resolveLineCalc(oi, priceInclTax, taxRate));
+  // Las cortesías no van al comprobante: se documentan aparte (documento interno CT)
+  let lineCalcs = ois.filter((oi) => !oi.isCourtesy).map((oi) => resolveLineCalc(oi, priceInclTax, taxRate));
   if (lineCalcs.length === 0 && splitId != null) {
     const [split] = await db.select().from(orderSplits).where(eq(orderSplits.id, splitId));
     if (split && toNum(split.total) > 0) {
@@ -741,7 +750,9 @@ export async function createDocument(input: CreateDocumentInput) {
     : and(
         eq(billingDocuments.orderId, input.orderId),
         isNull(billingDocuments.splitId),
-        sql`${billingDocuments.status} != 'voided'`
+        sql`${billingDocuments.status} != 'voided'`,
+        // El documento interno de cortesía acompaña al comprobante; no es una venta
+        sql`${billingDocuments.documentType} <> 'cortesia'`,
       );
 
   const existingDoc = await db
@@ -787,7 +798,11 @@ export async function createDocument(input: CreateDocumentInput) {
   const priceInclTax = resolvedSeries.priceInclTax;
   const taxRate = toNum(resolvedSeries.taxRate);
 
-  let lineCalcs = ois.map((oi) => resolveLineCalc(oi, priceInclTax, taxRate));
+  // Las cortesías no van al comprobante: se documentan aparte (documento interno CT)
+  let lineCalcs = ois.filter((oi) => !oi.isCourtesy).map((oi) => resolveLineCalc(oi, priceInclTax, taxRate));
+  if (lineCalcs.length === 0 && ois.length > 0 && ois.every((oi) => oi.isCourtesy)) {
+    throw new Error('Todos los productos son cortesía: regístralo con la opción Cortesía del cobro');
+  }
   if (lineCalcs.length === 0 && input.splitId != null) {
     const [split] = await db.select().from(orderSplits).where(eq(orderSplits.id, input.splitId));
     if (split && toNum(split.total) > 0) {
@@ -886,6 +901,11 @@ export async function createDocument(input: CreateDocumentInput) {
         ...(pendingCustomerData?.phone && !order.customerPhone ? { customerPhone: pendingCustomerData.phone } : {}),
         updatedAt: new Date(),
       }).where(eq(orders.id, order.id));
+    }
+
+    // Productos en cortesía del pedido: van en su documento interno de cortesía (una vez)
+    if (series.registerId != null && ois.some((oi) => oi.isCourtesy)) {
+      await createCourtesyDocument(tx, order, series.registerId, input.createdBy ?? null);
     }
 
     return { docId: doc.id, isActiveFacturacion: series.isActiveFacturacion };
@@ -1036,6 +1056,17 @@ export async function listDocuments(filters: ListDocumentsFilters) {
   const { page = 1, limit = 20 } = filters;
   const offset = (page - 1) * limit;
 
+  // Turno donde se cobró (misma regla que getOrderPaymentSession): el del primer ingreso en caja del
+  // pedido/cuenta, sin contar las correcciones por cambio de forma de pago; si no hay, orders.collected_session_id.
+  const paidSessionIdSql = sql<number | null>`coalesce((
+    select cm.session_id from cash_movements cm
+    where cm.order_id = ${billingDocuments.orderId}
+      and cm.split_id is not distinct from ${billingDocuments.splitId}
+      and cm.movement_type = 'income'
+      and cm.reference is distinct from 'cambio_forma_pago'
+    order by cm.id asc limit 1
+  ), ${orders.collectedSessionId})`;
+
   const conditions: any[] = [];
 
   if (filters.branchId) conditions.push(eq(billingDocuments.branchId, filters.branchId));
@@ -1063,23 +1094,15 @@ export async function listDocuments(filters: ListDocumentsFilters) {
     );
   }
 
-  const where = conditions.length ? and(...conditions) : undefined;
+  if (filters.sessionId) conditions.push(sql`${paidSessionIdSql} = ${filters.sessionId}`);
 
-  // Turno donde se cobró (misma regla que getOrderPaymentSession): el del primer ingreso en caja del
-  // pedido/cuenta, sin contar las correcciones por cambio de forma de pago; si no hay, orders.collected_session_id.
-  const paidSessionIdSql = sql<number | null>`coalesce((
-    select cm.session_id from cash_movements cm
-    where cm.order_id = ${billingDocuments.orderId}
-      and cm.split_id is not distinct from ${billingDocuments.splitId}
-      and cm.movement_type = 'income'
-      and cm.reference is distinct from 'cambio_forma_pago'
-    order by cm.id asc limit 1
-  ), ${orders.collectedSessionId})`;
+  const where = conditions.length ? and(...conditions) : undefined;
 
   const baseQuery = db
     .select({
       ...getTableColumns(billingDocuments),
-      orderTrackingCode: orders.trackingCode,
+      // Cuenta dividida: #20260090-1, -2… (sufijo fijo por cuenta)
+      orderTrackingCode: orderCodeSql(orders.trackingCode, billingDocuments.orderId, billingDocuments.splitId),
       paidSessionId: paidSessionIdSql,
     })
     .from(billingDocuments)
@@ -1417,6 +1440,52 @@ export async function getDocumentPdf(id: number): Promise<Buffer> {
 
 // ── Receipt (datos enriquecidos para generar PDF/ticket) ──────────────────────
 
+// Extras y alternativas de cada ítem en texto: "Presentación: Cono · Salsa: Fudge, Chocolate".
+async function loadOrderItemExtrasDesc(itemIds: number[]): Promise<Map<number, string>> {
+  const result = new Map<number, string>();
+  if (!itemIds.length) return result;
+  const db = getTenantDb();
+  const [extrasRows, altRows] = await Promise.all([
+    db.select({
+      orderItemId: orderItemExtras.orderItemId,
+      extraName: productExtras.name,
+      groupName: productExtraGroups.name,
+      qty: orderItemExtras.qty,
+    })
+      .from(orderItemExtras)
+      .leftJoin(productExtras, eq(orderItemExtras.extraId, productExtras.id))
+      .leftJoin(productExtraGroups, eq(productExtras.groupId, productExtraGroups.id))
+      .where(inArray(orderItemExtras.orderItemId, itemIds))
+      .orderBy(orderItemExtras.id),
+    db.select({ id: orderItems.id, selectedAlternatives: orderItems.selectedAlternatives })
+      .from(orderItems)
+      .where(inArray(orderItems.id, itemIds)),
+  ]);
+
+  const groupsByItem = new Map<number, Map<string, string[]>>();
+  for (const row of extrasRows) {
+    if (!row.extraName) continue;
+    const groups = groupsByItem.get(row.orderItemId) ?? new Map<string, string[]>();
+    const key = row.groupName?.trim() ?? '';
+    const names = groups.get(key) ?? [];
+    names.push(`${row.qty > 1 ? row.qty + 'x ' : ''}${row.extraName}`);
+    groups.set(key, names);
+    groupsByItem.set(row.orderItemId, groups);
+  }
+  const altsByItem = new Map(altRows.map((r) => [
+    r.id,
+    Array.isArray(r.selectedAlternatives) ? r.selectedAlternatives.map((a) => a?.name).filter(Boolean) as string[] : [],
+  ]));
+
+  for (const itemId of itemIds) {
+    const parts = [...(groupsByItem.get(itemId) ?? new Map<string, string[]>())]
+      .map(([group, names]) => (group ? `${group}: ${names.join(', ')}` : names.join(', ')));
+    parts.push(...(altsByItem.get(itemId) ?? []));
+    if (parts.length) result.set(itemId, parts.join(' · '));
+  }
+  return result;
+}
+
 export async function getDocumentReceipt(id: number, userId?: number) {
   const db = getTenantDb();
 
@@ -1445,8 +1514,17 @@ export async function getDocumentReceipt(id: number, userId?: number) {
     : [];
   const snapshotByItemId = new Map(receiptItems.map((r) => [r.id, r.taxSnapshot as TaxSnapshotEntry[] | null]));
 
+  // Nota de venta (documento interno, no va a SUNAT): cada producto muestra los extras que eligió
+  // el cliente, agrupados como en la comanda ("Salsa: Fudge, Chocolate"). Boleta y factura no
+  // cambian: su representación impresa debe coincidir con la descripción enviada en el XML.
+  const extrasDescByItemId = doc.documentType === 'nota_de_venta'
+    ? await loadOrderItemExtrasDesc(receiptItemIds)
+    : new Map<number, string>();
+
   const lines = rawLines.map((l) => ({
     ...l,
+    alternativesDesc: l.alternativesDesc
+      ?? (l.orderItemId != null ? extrasDescByItemId.get(l.orderItemId) ?? null : null),
     taxes: (l.orderItemId != null ? snapshotByItemId.get(l.orderItemId) : null) ?? null,
   }));
   const taxBreakdown = aggregateTaxBreakdown(lines.map((l) => l.taxes));
@@ -1569,16 +1647,44 @@ export async function getDocumentReceipt(id: number, userId?: number) {
     .from(orders)
     .where(eq(orders.id, doc.orderId));
 
-  if (orderDiscount?.trackingCode) {
+  // Cuenta dividida: el comprobante muestra el pedido con el sufijo de su cuenta (#20260090-1)
+  let receiptOrderCode = orderDiscount?.trackingCode ?? null;
+  if (receiptOrderCode && doc.splitId != null) {
+    const [seq] = await db
+      .select({ n: count() })
+      .from(orderSplits)
+      .where(and(eq(orderSplits.orderId, doc.orderId), lte(orderSplits.id, doc.splitId)));
+    receiptOrderCode = orderCodeWithSplit(receiptOrderCode, seq?.n ?? null);
+  }
+
+  if (receiptOrderCode) {
     finalDoc = {
       ...finalDoc,
-      orderTrackingCode: orderDiscount.trackingCode,
+      orderTrackingCode: receiptOrderCode,
     };
   }
+
+  // Productos en cortesía del pedido: solo en la NOTA DE VENTA del pedido completo (documento interno,
+  // no va a SUNAT). En boleta/factura no se imprimen: la representación impresa debe coincidir con el XML.
+  const courtesyLines = doc.documentType === 'nota_de_venta' && doc.splitId == null
+    ? (await db
+        .select({
+          quantity: orderItems.quantity,
+          productName: orderItems.productName,
+          shortName: orderItems.shortName,
+          notes: orderItems.notes,
+          courtesyAmount: orderItems.courtesyAmount,
+          courtesyMotivo: orderItems.courtesyMotivo,
+        })
+        .from(orderItems)
+        .where(and(eq(orderItems.orderId, doc.orderId), eq(orderItems.isCourtesy, true), isNull(orderItems.deletedAt)))
+        .orderBy(orderItems.id))
+    : [];
 
   return {
     document: finalDoc,
     lines,
+    courtesyLines,
     taxBreakdown,
     emisor,
     branch: {
@@ -1600,7 +1706,9 @@ export async function getDocumentReceipt(id: number, userId?: number) {
       buyerDocLabel,
       discountAmount: orderDiscount?.discountAmount ?? '0.00',
       discountMotivo: orderDiscount?.discountMotivo ?? null,
-      orderTrackingCode: orderDiscount?.trackingCode ?? null,
+      orderTrackingCode: receiptOrderCode,
+      // Cortesía: imprimir el valor de referencia de los productos (activación de la caja)
+      printValuedCourtesies: !!effectiveActivations['print_valued_courtesies'],
     },
   };
 }
@@ -1642,6 +1750,12 @@ export async function voidDocument(
   cancelOrder = false,
   password?: string,
   actor?: AuditActor,
+  // El usuario tiene seguridad.anular_sin_contrasena: no se le pide la contraseña de supervisor
+  skipPassword = false,
+  // Código de 6 dígitos de la autorización remota por WhatsApp (alternativa a la contraseña)
+  authCode?: string,
+  // El usuario no tiene facturacion.anular: se exige autorización aunque la caja no la pida
+  requireAuthorization = false,
 ) {
   const db = getTenantDb();
   const [doc] = await db.select().from(billingDocuments).where(eq(billingDocuments.id, id));
@@ -1661,10 +1775,29 @@ export async function voidDocument(
         eq(billingDocuments.status, 'issued'),
         sql`${billingDocuments.id} <> ${doc.id}`,
         sql`${billingDocuments.documentType} <> 'nota_de_credito'`,
+        sql`${billingDocuments.documentType} <> 'cortesia'`,
       ))
       .limit(1);
     if (otherDoc) {
       throw new Error(`No se puede anular también el pedido: tiene otro comprobante vigente (${otherDoc.documentNumber}). Anula solo este comprobante o anula primero los demás`);
+    }
+  }
+
+  if (doc.documentType === 'cortesia') {
+    const [saleDoc] = await db
+      .select({ documentNumber: billingDocuments.documentNumber })
+      .from(billingDocuments)
+      .where(and(
+        eq(billingDocuments.orderId, doc.orderId),
+        eq(billingDocuments.status, 'issued'),
+        sql`${billingDocuments.documentType} NOT IN ('nota_de_credito', 'cortesia')`,
+        // El CT de una cuenta dividida es independiente: solo lo "acompaña" un comprobante de esa misma cuenta
+        // (el CT del pedido sigue acompañando a cualquier comprobante del pedido, como antes)
+        doc.splitId != null ? eq(billingDocuments.splitId, doc.splitId) : sql`true`,
+      ))
+      .limit(1);
+    if (saleDoc) {
+      throw new Error(`Esta cortesía acompaña al comprobante ${saleDoc.documentNumber}: anula ese comprobante y la cortesía se anula con él`);
     }
   }
 
@@ -1675,10 +1808,13 @@ export async function voidDocument(
   if (session?.registerId != null) {
     effective = await resolveForRegister(session.registerId);
   }
-  if (effective['PASSWORD_VOID_DOCUMENT']) {
-    const auth = await authorizeByPassword('seguridad.autorizar_anular_documento', password ?? '');
-    if (!auth) throw new Error('Contraseña de autorización inválida');
-    authorizedById = auth.userId;
+  if (requireAuthorization || (effective['PASSWORD_VOID_DOCUMENT'] && !skipPassword)) {
+    authorizedById = await authorizeVoid({ type: 'document', documentId: doc.id }, { password, authCode }, actor?.userId);
+    if (!authorizedById) {
+      throw new Error(authCode
+        ? 'Contraseña de autorización inválida o código vencido o ya usado. Si el código venció, solicita uno nuevo.'
+        : 'Contraseña de autorización inválida');
+    }
   }
 
   let creditNoteNumber: string | null = null;
@@ -1718,6 +1854,21 @@ export async function voidDocument(
     .where(eq(billingDocuments.id, id));
 
   await releaseOrderItemLinks(db, id);
+
+  // Cortesías: el documento de cortesía que acompaña a este comprobante se anula con él.
+  // Si lo anulado es la cortesía de un pedido regalado completo, la cortesía se deshace.
+  if (doc.documentType === 'cortesia') {
+    // CT de una cuenta dividida: solo se restauran los productos de esa cuenta
+    if (doc.splitId != null) await revertSplitCourtesy(db, doc.orderId, doc.splitId);
+    else await revertOrderCourtesy(db, doc.orderId);
+  } else if (doc.documentType !== 'nota_de_credito') {
+    for (const ctId of await issuedCourtesyDocumentIds(db, doc.orderId, id, doc.splitId ?? null)) {
+      await db.update(billingDocuments).set({
+        status: 'voided', voidedAt: new Date(), voidedReason: reason.trim(), voidedBy: voidedByName, updatedAt: new Date(),
+      }).where(eq(billingDocuments.id, ctId));
+      await releaseOrderItemLinks(db, ctId);
+    }
+  }
 
   // 2. Revertir el cobro en caja y eliminar order_payments
   try {
@@ -1768,6 +1919,22 @@ export async function voidDocument(
         retentionPercentage: '0.00',
         retentionAmount: '0.00',
         tipAmount: '0.00',
+        updatedAt: new Date(),
+      }).where(eq(orders.id, doc.orderId));
+
+      if (order.tableId) {
+        await db.update(tables).set({
+          statusCode: 'occupied',
+          statusUpdatedAt: new Date(),
+          updatedAt: new Date(),
+        }).where(eq(tables.id, order.tableId));
+      }
+    } else if (order && doc.splitId != null && order.status === 'completed') {
+      // Cuenta dividida: la cuenta ya volvió a "sin pagar" y syncOrderPaymentStatus recalculó el
+      // pago del pedido (unpaid / review_pending). Si el pedido se había cerrado al cobrar todas
+      // las cuentas, se reactiva para poder cobrar de nuevo esa cuenta desde el POS.
+      await db.update(orders).set({
+        status: order.tableId ? 'confirmed' : 'ready_for_pickup',
         updatedAt: new Date(),
       }).where(eq(orders.id, doc.orderId));
 

@@ -190,6 +190,28 @@ const activationsData = [
 		order: 5,
 		isActive: true,
 		module: "caja_chica"
+	},
+	{
+		id: 16,
+		code: "CLOSE_AUTO_PRINT_REPORTS",
+		name: "Impresión automática al cerrar el turno",
+		description: "Al imprimir el cierre, saca el arqueo, el paloteo de producción y las anulaciones en la impresora de reportes de la caja, sin preguntar.",
+		category: "Cierre de turno",
+		defaultEnabled: false,
+		order: 1,
+		isActive: true,
+		module: "impresion"
+	},
+	{
+		id: 17,
+		code: "CLOSE_BLIND_COUNT",
+		name: "Cierre a ciegas",
+		description: "Al cerrar el turno, el cajero escribe el efectivo y lo cobrado con cada tarjeta o medio de pago sin ver lo registrado en el sistema. Apagado: se declara tal cual lo registrado.",
+		category: "Cierre de turno",
+		defaultEnabled: false,
+		order: 2,
+		isActive: true,
+		module: "caja_chica"
 	}
 ];
 
