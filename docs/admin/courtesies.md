@@ -37,3 +37,13 @@ Errores: 403 contraseña o código inválido; 422 motivo inválido, tope superad
 - No suman a ventas, al efectivo ni a los reportes de facturación (`emittedConditions` excluye `cortesia`).
   El registro de ventas solo lista 01/03/07 y notas de venta. El paloteo de producción cuenta las cantidades y las valora a su precio de venta real (`courtesy_amount`): mide lo que salió de cocina/barra, no lo vendido. La venta, la liquidación y el registro de ventas siguen en 0.
 - Recibo: `meta.printValuedCourtesies` = activación de caja `print_valued_courtesies` (imprimir el valor de referencia).
+
+
+## Cortesía de una cuenta dividida — `POST /waiter/orders/:id/splits/:splitId/courtesy`
+
+Mismo cuerpo, permiso (`pedidos.cortesia`) y autorización (contraseña de supervisor o `authCode` de WhatsApp; `seguridad.cortesia_sin_contrasena` la omite) que la cortesía del pedido.
+
+- Solo cuentas **por productos** (`split_type = 'by_item'`) y sin cobrar; una cuenta por monto responde 422 (la cortesía se da antes de dividir).
+- Los productos de la cuenta quedan en 0 (`is_courtesy`, `courtesy_amount` = su valor), la cuenta se cierra como pagada con método "Cortesía" (sin ingreso de caja, sin retención ni propina) y se emite su CT con `split_id`. Si era la última cuenta por cobrar, el pedido se cierra. El pedido toma `collected_session_id` del turno que la registra (si no tenía) para que la cortesía figure en ese turno.
+- Anular ese CT restaura solo los productos de esa cuenta y la deja sin pagar (el pedido se reactiva). Anular el comprobante de otra cuenta ya no anula el CT de una cuenta distinta.
+- Respuesta: `{ orderId, splitId, courtesyAmount, document }`.

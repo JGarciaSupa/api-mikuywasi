@@ -45,6 +45,25 @@ export async function giveItemCourtesyController(c: Context) {
   }
 }
 
+// POST /waiter/orders/:id/splits/:splitId/courtesy — cortesía de una cuenta dividida por productos
+export async function giveSplitCourtesyController(c: Context) {
+  try {
+    const orderId = c.req.param('id');
+    const splitId = Number(c.req.param('splitId'));
+    if (!orderId || !splitId) return c.json({ success: false, message: 'Pedido y cuenta requeridos' }, 400);
+    const body = c.req.valid('json' as never) as CourtesyBody;
+    const data = await courtesyService.giveSplitCourtesy(orderId, splitId, {
+      ...body,
+      skipPassword: hasPermission(c, 'seguridad.cortesia_sin_contrasena'),
+    }, getAuditActor(c));
+    c.set('auditLogged', true);
+    return c.json({ success: true, data, message: 'Cuenta en cortesía' });
+  } catch (error: any) {
+    const msg = safeMessage(error, 'Error al registrar la cortesía');
+    return c.json({ success: false, message: msg }, statusFor(msg) as any);
+  }
+}
+
 // DELETE /waiter/orders/:id/items/:itemId/courtesy — quita la cortesía del producto
 export async function removeItemCourtesyController(c: Context) {
   try {

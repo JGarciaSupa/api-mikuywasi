@@ -30,7 +30,7 @@ import { writeAuditLog } from '../warehouse/shared/audit.service';
 import type { AuditActor } from '../warehouse/types';
 import { resolveForRegister } from '../config-local/activation.service';
 import { resolveSeriesForRegister, listAvailableDocumentTypesForRegister, type DocumentType as SeriesDocumentType, documentTypeFromReceiptCode } from './billing-series.service';
-import { createCourtesyDocument, revertOrderCourtesy, issuedCourtesyDocumentIds } from './courtesy.service';
+import { createCourtesyDocument, revertOrderCourtesy, revertSplitCourtesy, issuedCourtesyDocumentIds } from './courtesy.service';
 import { type TaxConfig, type TaxSnapshotEntry, DEFAULT_BRANCH_TAXES, aggregateTaxBreakdown, isFixedTax, isServiceChargeTax, resolveLineTaxes, resolveTipoAfectacion } from '../../shared/taxes.service';
 import { buildSunatCargos, buildSunatDetalle, buildSunatTotales } from './sunat-payload';
 import { masterDb } from '../../../../../db';
@@ -1855,9 +1855,11 @@ export async function voidDocument(
   // Cortesías: el documento de cortesía que acompaña a este comprobante se anula con él.
   // Si lo anulado es la cortesía de un pedido regalado completo, la cortesía se deshace.
   if (doc.documentType === 'cortesia') {
-    await revertOrderCourtesy(db, doc.orderId);
+    // CT de una cuenta dividida: solo se restauran los productos de esa cuenta
+    if (doc.splitId != null) await revertSplitCourtesy(db, doc.orderId, doc.splitId);
+    else await revertOrderCourtesy(db, doc.orderId);
   } else if (doc.documentType !== 'nota_de_credito') {
-    for (const ctId of await issuedCourtesyDocumentIds(db, doc.orderId, id)) {
+    for (const ctId of await issuedCourtesyDocumentIds(db, doc.orderId, id, doc.splitId ?? null)) {
       await db.update(billingDocuments).set({
         status: 'voided', voidedAt: new Date(), voidedReason: reason.trim(), voidedBy: voidedByName, updatedAt: new Date(),
       }).where(eq(billingDocuments.id, ctId));

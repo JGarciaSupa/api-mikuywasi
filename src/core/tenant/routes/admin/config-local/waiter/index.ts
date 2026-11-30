@@ -20,7 +20,7 @@ import { payOrderWithMultiplePaymentsController, listOrderPaymentsController } f
 import { validateMultiPayment } from '../../../../validations/admin/config-local/order-payments.validation';
 import { applyOrderDiscountController, removeOrderDiscountController } from '../../../../controllers/admin/documents/order-discount.controller';
 import { validateApplyDiscount } from '../../../../validations/admin/config-local/order-discount.validation';
-import { giveOrderCourtesyController, giveItemCourtesyController, removeItemCourtesyController } from '../../../../controllers/admin/documents/courtesy.controller';
+import { giveOrderCourtesyController, giveItemCourtesyController, giveSplitCourtesyController, removeItemCourtesyController } from '../../../../controllers/admin/documents/courtesy.controller';
 import { validateCourtesy } from '../../../../validations/admin/config-local/courtesy.validation';
 
 const routes = new Hono();
@@ -45,6 +45,7 @@ routes.delete('/orders/:id/discount', canGiveDiscount, removeOrderDiscountContro
 const canGiveCourtesy = requirePermission('pedidos', 'pedidos.cortesia');
 routes.post('/orders/:id/courtesy', canGiveCourtesy, validateCourtesy, giveOrderCourtesyController);
 routes.post('/orders/:id/items/:itemId/courtesy', canGiveCourtesy, validateCourtesy, giveItemCourtesyController);
+routes.post('/orders/:id/splits/:splitId/courtesy', canGiveCourtesy, validateCourtesy, giveSplitCourtesyController);
 routes.delete('/orders/:id/items/:itemId/courtesy', canGiveCourtesy, removeItemCourtesyController);
 routes.patch('/orders/:id/waiter', updateWaiterOrderWaiterController);
 routes.patch('/orders/:id/pax', updateWaiterOrderPaxController);

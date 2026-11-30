@@ -12,6 +12,7 @@ import { authorizeVoid } from './void-authorizations.service';
 import { COURTESY_RECEIPT_CODE } from './billing-series.service';
 import { resolveEmisor } from './billing.service';
 import { writeAuditLog } from '../warehouse/shared/audit.service';
+import { recalcSplitTotals, syncOrderPaymentStatus } from './order-splits.service';
 import type { AuditActor } from '../warehouse/types';
 
 // Cortesías (motivos del catálogo reasons type='courtesy'):
@@ -67,7 +68,7 @@ async function authorizeCourtesy(
   return authorizedById;
 }
 
-async function loadOpenOrder(db: Db, orderId: string) {
+async function loadOpenOrder(db: Db, orderId: string, opts: { allowSplits?: boolean } = {}) {
   const [order] = await db.select().from(orders).where(eq(orders.id, orderId));
   if (!order) throw new Error('Pedido no encontrado');
   if (order.status === 'cancelled' || order.status === 'completed') throw new Error('El pedido ya está anulado o cerrado');
@@ -75,7 +76,7 @@ async function loadOpenOrder(db: Db, orderId: string) {
   if (order.transferredSessionId != null) throw new Error('El pedido está transferido a caja; regrésalo para modificarlo');
   if (toNum(order.discountAmount) > 0) throw new Error('El pedido tiene un descuento: quítalo antes de dar la cortesía');
   const [split] = await db.select({ id: orderSplits.id }).from(orderSplits).where(eq(orderSplits.orderId, orderId)).limit(1);
-  if (split) throw new Error('Da la cortesía antes de dividir la cuenta');
+  if (split && !opts.allowSplits) throw new Error('Da la cortesía antes de dividir la cuenta');
   return order;
 }
 
@@ -170,18 +171,24 @@ export async function createCourtesyDocument(
   order: typeof orders.$inferSelect,
   registerId: number,
   createdBy: string | null,
+  // Cortesía de UNA cuenta dividida: su propio CT con solo los productos de esa cuenta
+  splitId: number | null = null,
 ): Promise<number | null> {
   const [existing] = await tx.select({ id: billingDocuments.id }).from(billingDocuments)
     .where(and(
       eq(billingDocuments.orderId, order.id),
       eq(billingDocuments.documentType, 'cortesia'),
       eq(billingDocuments.status, 'issued'),
+      splitId != null ? eq(billingDocuments.splitId, splitId) : sql`true`,
     ))
     .limit(1);
   if (existing) return null;
 
   const lines = await tx.select().from(orderItems)
-    .where(and(eq(orderItems.orderId, order.id), isNull(orderItems.deletedAt), eq(orderItems.isCourtesy, true)));
+    .where(and(
+      eq(orderItems.orderId, order.id), isNull(orderItems.deletedAt), eq(orderItems.isCourtesy, true),
+      splitId != null ? eq(orderItems.splitId, splitId) : sql`true`,
+    ));
   if (lines.length === 0) return null;
 
   const seriesId = await ensureCourtesySeries(tx, registerId);
@@ -198,7 +205,7 @@ export async function createCourtesyDocument(
   const [doc] = await tx.insert(billingDocuments).values({
     branchId: order.branchId,
     orderId: order.id,
-    splitId: null,
+    splitId,
     seriesId,
     documentType: 'cortesia',
     series: series.series,
@@ -395,14 +402,102 @@ export async function revertOrderCourtesy(db: Db, orderId: string) {
   }).where(eq(orders.id, orderId));
 }
 
+/** Deshace la cortesía de UNA cuenta dividida (al anular su CT): sus productos vuelven a su precio. */
+export async function revertSplitCourtesy(db: Db, orderId: string, splitId: number) {
+  const lines = await db.select().from(orderItems)
+    .where(and(eq(orderItems.orderId, orderId), eq(orderItems.splitId, splitId), isNull(orderItems.deletedAt), eq(orderItems.isCourtesy, true)));
+  for (const line of lines) await restoreLine(db, line);
+  await recalcOrderTotals(db as never, orderId);
+  await recalcSplitTotals(db, splitId);
+  await syncOrderCourtesyAmount(db, orderId);
+}
+
+/**
+ * Cortesía de UNA cuenta dividida por productos: sus productos quedan en 0, la cuenta se cierra
+ * como "Cortesía" (sin cobro ni ingreso de caja) y se emite su documento interno CT. Si era la
+ * última cuenta por cobrar, el pedido se cierra. Las cuentas por monto no tienen productos propios.
+ */
+export async function giveSplitCourtesy(orderId: string, splitId: number, input: CourtesyInput, actor?: AuditActor) {
+  const db = getTenantDb();
+  const order = await loadOpenOrder(db, orderId, { allowSplits: true });
+  const [split] = await db.select().from(orderSplits)
+    .where(and(eq(orderSplits.id, splitId), eq(orderSplits.orderId, orderId)));
+  if (!split) throw new Error('Cuenta no encontrada en el pedido');
+  if (split.paymentStatus === 'paid') throw new Error('La cuenta ya está cobrada');
+  if (split.splitType !== 'by_item') {
+    throw new Error('Solo se puede regalar una cuenta dividida por productos; en cuentas por monto da la cortesía antes de dividir');
+  }
+  const reason = await loadCourtesyReason(db, order.branchId, input.reasonId);
+
+  const lines = await db.select().from(orderItems)
+    .where(and(eq(orderItems.orderId, orderId), eq(orderItems.splitId, splitId), isNull(orderItems.deletedAt)));
+  if (lines.length === 0) throw new Error('La cuenta no tiene productos');
+  const newAmount = r2(lines.filter((l) => !l.isCourtesy).reduce((s, l) => s + toNum(l.totalPrice), 0));
+  if (newAmount <= 0) throw new Error('Los productos de la cuenta ya están en cortesía');
+  const totalAmount = r2(newAmount + lines.filter((l) => l.isCourtesy).reduce((s, l) => s + toNum(l.courtesyAmount), 0));
+  assertWithinCap(reason, newAmount);
+
+  const session = await getActiveSessionForUserInBranch(actor?.userId, order.branchId);
+  if (!session || session.registerId == null) throw new Error('Necesitas un turno de caja abierto para registrar la cortesía');
+  // Después del turno: un código de WhatsApp no se consume si la cortesía no puede registrarse
+  const authorizedById = await authorizeCourtesy(input, { orderId }, actor?.userId);
+
+  const at = new Date();
+  const docId = await db.transaction(async (tx) => {
+    for (const line of lines.filter((l) => !l.isCourtesy)) {
+      await markLineCourtesy(tx, line, { reasonId: reason.id, motivo: reason.description, byId: actor?.userId ?? null, authorizedById, at });
+    }
+    await recalcOrderTotals(tx as never, orderId);
+    await recalcSplitTotals(tx as never, splitId);
+    // La cuenta queda "cobrada" como cortesía: sin medio de pago, sin retención ni propina
+    await tx.update(orderSplits).set({
+      paymentStatus: 'paid',
+      paymentMethod: 'Cortesía',
+      paymentMethodId: null,
+      retentionPercentage: '0.00',
+      retentionAmount: '0.00',
+      tipAmount: '0.00',
+      subtotal: '0.00',
+      total: '0.00',
+      updatedAt: at,
+    }).where(eq(orderSplits.id, splitId));
+    // El turno que la registra: así figura en las cortesías de ese turno (liquidación y arqueo)
+    await tx.update(orders).set({
+      collectedSessionId: sql`COALESCE(${orders.collectedSessionId}, ${session.id})`,
+      updatedAt: at,
+    }).where(eq(orders.id, orderId));
+    await syncOrderCourtesyAmount(tx, orderId);
+    // Si todas las cuentas quedaron pagadas, el pedido se cierra (mesa por limpiar)
+    await syncOrderPaymentStatus(tx as never, orderId);
+    const [fresh] = await tx.select().from(orders).where(eq(orders.id, orderId));
+    return createCourtesyDocument(tx, fresh, session.registerId!, actor?.userName ?? null, splitId);
+  });
+
+  await writeAuditLog({
+    tableName: 'order_splits',
+    operation: 'UPDATE',
+    recordId: splitId,
+    afterData: { orderId, splitId, courtesy: 'split', reasonId: reason.id, amount: totalAmount, authorizedById, documentId: docId },
+    userId: actor?.userId,
+    userName: actor?.userName,
+    module: 'pedidos',
+    description: `Cortesía de la cuenta "${split.label}" del pedido ${order.trackingCode ?? orderId} (S/ ${totalAmount.toFixed(2)}). Motivo: ${reason.description}`,
+  });
+
+  const [doc] = docId ? await db.select().from(billingDocuments).where(eq(billingDocuments.id, docId)) : [];
+  return { orderId, splitId, courtesyAmount: totalAmount.toFixed(2), document: doc ?? null };
+}
+
 /** Documentos de cortesía vigentes del pedido (para anularlos junto con el comprobante). */
-export async function issuedCourtesyDocumentIds(db: Db, orderId: string, exceptId?: number): Promise<number[]> {
+export async function issuedCourtesyDocumentIds(db: Db, orderId: string, exceptId?: number, splitId?: number | null): Promise<number[]> {
   const rows = await db.select({ id: billingDocuments.id }).from(billingDocuments)
     .where(and(
       eq(billingDocuments.orderId, orderId),
       eq(billingDocuments.documentType, 'cortesia'),
       eq(billingDocuments.status, 'issued'),
       exceptId != null ? sql`${billingDocuments.id} <> ${exceptId}` : sql`true`,
+      // Solo la cortesía que acompaña a ESTE comprobante: la de otra cuenta dividida no se toca
+      splitId !== undefined ? sql`${billingDocuments.splitId} IS NOT DISTINCT FROM ${splitId}` : sql`true`,
     ));
   return rows.map((r) => r.id);
 }
