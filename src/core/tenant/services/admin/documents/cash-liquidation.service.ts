@@ -183,14 +183,66 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
 
   const matchesUser = (name: string | null) => !user || (name ?? '') === user;
 
+  // Reversos (anular el comprobante de un cobro): cada uno anula el cobro MÁS ANTIGUO aún vigente de
+  // su pedido/cuenta (misma regla que unreversedSaleIncomes). El cobro revertido y su reverso no
+  // cuentan como cobrado ni como egreso: así una cuenta anulada y vuelta a cobrar no se duplica.
+  const reversedIncomeIds = new Set<number>();
+  const matchedReversalIds = new Set<number>();
+  {
+    const byId = (a: Movement, b: Movement) => a.id - b.id;
+    const incByKey = new Map<string, Movement[]>();
+    const revByKey = new Map<string, Movement[]>();
+    for (const { movement: m } of movements) {
+      if (!m.orderId) continue;
+      const key = docKey(m.orderId, m.splitId);
+      if (m.movementType === 'income' && m.reference !== 'cambio_forma_pago') incByKey.set(key, [...(incByKey.get(key) ?? []), m]);
+      else if (m.movementType === 'expense' && m.reference === 'reverso') revByKey.set(key, [...(revByKey.get(key) ?? []), m]);
+    }
+    for (const [key, revs] of revByKey) {
+      const incomes = [...(incByKey.get(key) ?? [])].sort(byId);
+      const sortedRevs = [...revs].sort(byId);
+      const n = Math.min(incomes.length, sortedRevs.length);
+      for (let i = 0; i < n; i++) {
+        reversedIncomeIds.add(incomes[i].id);
+        matchedReversalIds.add(sortedRevs[i].id);
+      }
+    }
+  }
+
+  // Comprobante de cada cobro: el del mismo pedido/cuenta (anulado si el cobro fue revertido,
+  // vigente si no), emitido más cerca del momento del cobro
+  const docsByKey = new Map<string, Document[]>();
+  for (const d of docs) {
+    if (d.documentType === 'nota_de_credito') continue;
+    const key = docKey(d.orderId, d.splitId);
+    docsByKey.set(key, [...(docsByKey.get(key) ?? []), d]);
+  }
+  const docForMovement = (m: Movement): Document | null => {
+    if (!m.orderId) return null;
+    const list = docsByKey.get(docKey(m.orderId, m.splitId)) ?? docsByKey.get(docKey(m.orderId, null));
+    if (!list?.length) return null;
+    const wantVoided = reversedIncomeIds.has(m.id);
+    const pool = list.filter((d) => (d.status === 'voided') === wantVoided);
+    const candidates = pool.length ? pool : list;
+    const at = m.createdAt ? new Date(m.createdAt).getTime() : 0;
+    return candidates.reduce((best, d) => {
+      const dist = Math.abs((d.issuedAt ? new Date(d.issuedAt).getTime() : 0) - at);
+      const bestDist = Math.abs((best.issuedAt ? new Date(best.issuedAt).getTime() : 0) - at);
+      return dist < bestDist ? d : best;
+    });
+  };
+
   // ── 00 Documentos generados ──
-  // Cobrado por documento (propina incluida) y la propina aparte, para que Venta + Propina = Cobrado
-  const paidAtByKey = new Map<string, { at: Date | null; amount: number; tip: number }>();
+  // Cobrado por documento (propina incluida) y la propina aparte, para que Venta + Propina = Cobrado.
+  // Cada cobro suma solo a SU comprobante (una cuenta anulada y vuelta a cobrar tiene dos).
+  const paidByDocId = new Map<number, { at: Date | null; amount: number; tip: number }>();
   for (const m of movements) {
     if (m.movement.movementType !== 'income' || !m.movement.orderId) continue;
-    const key = docKey(m.movement.orderId, m.movement.splitId);
-    const prev = paidAtByKey.get(key);
-    paidAtByKey.set(key, {
+    const doc = docForMovement(m.movement);
+    if (!doc) continue;
+    const key = doc.id;
+    const prev = paidByDocId.get(key);
+    paidByDocId.set(key, {
       at: prev?.at ?? m.movement.createdAt,
       amount: round2((prev?.amount ?? 0) + toNum(m.movement.amount)),
       tip: round2((prev?.tip ?? 0) + toNum(m.movement.tipAmount)),
@@ -203,7 +255,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
   const documentRows = sessionDocs
     .filter((d) => matchesUser(d.user))
     .map((d) => {
-      const paid = paidAtByKey.get(docKey(d.orderId, d.splitId)) ?? (d.splitId == null ? null : paidAtByKey.get(docKey(d.orderId, null)));
+      const paid = paidByDocId.get(d.id) ?? null;
       return {
         id: d.id,
         documentType: d.documentType,
@@ -228,6 +280,8 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
   const groups = new Map<string, LiquidationMethodGroup>();
   for (const { movement: m, trackingCode, orderTotal } of movements) {
     if (m.movementType !== 'income' || !m.orderId) continue;
+    // Cobro revertido (comprobante anulado): no es cobrado; el documento figura como ANULADO
+    if (reversedIncomeIds.has(m.id)) continue;
     const payer = userOf(m.orderId, m.splitId, m.createdBy);
     if (payer) users.add(payer);
     if (!matchesUser(payer)) continue;
@@ -235,7 +289,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     const cash = isCashMovement(m);
     const key = `${cash ? 1 : 0}:${method.toLowerCase()}`;
     const group = groups.get(key) ?? { method, isCash: cash, count: 0, amount: 0, tips: 0, retention: 0, net: 0, rows: [] };
-    const doc = docFor(m.orderId, m.splitId);
+    const doc = docForMovement(m);
     const amount = toNum(m.amount);
     const tip = toNum(m.tipAmount);
     const retention = toNum(m.retentionAmount);
@@ -263,6 +317,8 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
   // ── Egresos e ingresos manuales (recibos) ──
   const manual = movements
     .filter(({ movement: m }) => !m.orderId || m.movementType !== 'income')
+    // El reverso de un cobro de este turno no es un egreso: se anula con su cobro
+    .filter(({ movement: m }) => !matchedReversalIds.has(m.id))
     .filter(({ movement: m }) => {
       const who = userOf(null, null, m.createdBy);
       if (who) users.add(who);

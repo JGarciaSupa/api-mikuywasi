@@ -23,17 +23,20 @@ export const orderCodeWithSplit = (trackingCode: string | null | undefined, spli
 /**
  * Comprobante de venta de un cobro (movimiento de caja): el del mismo pedido/cuenta, emitido más
  * cerca del momento del cobro (un pedido anulado y vuelto a cobrar tiene dos comprobantes).
+ * Con `reference`, un reverso prefiere el comprobante ANULADO.
  */
 export const movementDocumentSql = (
   field: 'document_number' | 'document_type',
   orderId: Col,
   splitId: Col,
   createdAt: Col,
+  reference?: Col,
 ) => sql<string | null>`(
   SELECT bd.${sql.raw(field)} FROM billing_documents bd
    WHERE bd.order_id = ${orderId}
      AND bd.split_id IS NOT DISTINCT FROM ${splitId}
      AND bd.document_type IN ('factura', 'boleta', 'nota_de_venta')
-   ORDER BY abs(extract(epoch FROM (bd.issued_at - ${createdAt}))) ASC
+   ORDER BY ${reference ? sql`((bd.status = 'voided') = (${reference} IS NOT DISTINCT FROM 'reverso')) DESC,` : sql``}
+            abs(extract(epoch FROM (bd.issued_at - ${createdAt}))) ASC
    LIMIT 1
 )`;

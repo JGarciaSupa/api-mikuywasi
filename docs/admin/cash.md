@@ -214,3 +214,7 @@ Filtro opcional `sessionId` (turno puntual) en **todos** los reportes de `/cash/
 ## Paloteo de producción a precio de carta
 
 `GET /cash/reports/production` valora cada línea a precio de carta: las cortesías por `courtesy_amount` y las líneas con descuento del pedido por `total_price + discount_amount`. Descuentos y cortesías solo afectan a la venta.
+
+## Cobros revertidos (anular y volver a cobrar)
+
+Cada egreso `reference = 'reverso'` anula el cobro **más antiguo** aún vigente de su pedido/cuenta en el turno (`shared/cash-reversal.service.ts`, misma regla que `unreversedSaleIncomes`). Lo usan las propinas del turno, el resumen del reporte de cajas y las propinas por mozo. La liquidación aplica la misma regla: el cobro revertido y su reverso no cuentan como cobrado ni como egreso, y cada cobro suma solo a su comprobante (anulado o vigente). Antes, un reverso descartaba todos los cobros de la cuenta (una cuenta anulada y vuelta a cobrar perdía su propina nueva).

@@ -14,6 +14,7 @@ import { buildPermissionsForUser } from '../users/rbac.service';
 import { geoAuditFields, MAX_CASH_ACCURACY_M, type GeoInput } from '../../../../../utils/geo';
 import { resolveForRegister } from '../config-local/activation.service';
 import { orderCodeSql, movementDocumentSql } from '../../shared/order-code.service';
+import { notReversedIncomeSql } from '../../shared/cash-reversal.service';
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -391,8 +392,8 @@ export async function getCashSessionById(id: number) {
       reasonName: reasons.description,
       // Código con sufijo de cuenta dividida (#20260090-1) y comprobante del cobro
       orderCode: orderCodeSql(orders.trackingCode, cashMovements.orderId, cashMovements.splitId),
-      documentNumber: movementDocumentSql('document_number', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt),
-      documentType: movementDocumentSql('document_type', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt),
+      documentNumber: movementDocumentSql('document_number', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt, cashMovements.reference),
+      documentType: movementDocumentSql('document_type', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt, cashMovements.reference),
     })
     .from(cashMovements)
     .leftJoin(orders, eq(cashMovements.orderId, orders.id))
@@ -468,10 +469,7 @@ export async function getSessionTips(sessionIds: number[]) {
     .where(and(
       inArray(cashMovements.sessionId, sessionIds),
       eq(cashMovements.movementType, 'income'),
-      sql`NOT EXISTS (SELECT 1 FROM cash_movements r WHERE r.session_id = ${cashMovements.sessionId}
-        AND r.movement_type = 'expense' AND r.reference = 'reverso'
-        AND r.order_id IS NOT DISTINCT FROM ${cashMovements.orderId}
-        AND r.split_id IS NOT DISTINCT FROM ${cashMovements.splitId})`,
+      notReversedIncomeSql({ id: cashMovements.id, sessionId: cashMovements.sessionId, orderId: cashMovements.orderId, splitId: cashMovements.splitId, reference: cashMovements.reference }),
     ))
     .groupBy(cashMovements.sessionId);
   for (const r of rows) {

@@ -8,6 +8,7 @@ import {
 } from '../../../../../db/tenant/schema';
 import { eq, and, ne, desc, sql, count, gte, lte, isNull } from 'drizzle-orm';
 import { getTenantDb } from '../../../../../utils/tenant-context';
+import { notReversedIncomeSql } from '../../shared/cash-reversal.service';
 
 const toNum = (value: unknown) => {
   const num = Number(value ?? 0);
@@ -56,8 +57,7 @@ const tipsByWaiter = (f: UserReportFilters, userId?: number) => {
     lte(cashMovements.createdAt, f.endDate),
     ...inSession.movements(f),
     sql`CAST(${cashMovements.tipAmount} AS DECIMAL) > 0`,
-    sql`NOT EXISTS (SELECT 1 FROM cash_movements r WHERE r.session_id = ${cashMovements.sessionId} AND r.movement_type = 'expense'
-      AND r.reference = 'reverso' AND r.order_id IS NOT DISTINCT FROM ${cashMovements.orderId} AND r.split_id IS NOT DISTINCT FROM ${cashMovements.splitId})`,
+    notReversedIncomeSql({ id: cashMovements.id, sessionId: cashMovements.sessionId, orderId: cashMovements.orderId, splitId: cashMovements.splitId, reference: cashMovements.reference }),
   ];
   if (userId) conditions.push(eq(orders.waiterId, userId));
   return db

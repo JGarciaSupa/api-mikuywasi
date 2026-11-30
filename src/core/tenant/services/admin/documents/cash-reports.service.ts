@@ -2,6 +2,7 @@ import { cashSessions, cashMovements, cashRegisters, users, orders, orderItems, 
 import { eq, and, ne, desc, asc, sql, count, gte, lte, isNull, isNotNull } from 'drizzle-orm';
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { orderCodeSql, movementDocumentSql } from '../../shared/order-code.service';
+import { notReversedIncomeSql, movementCols } from '../../shared/cash-reversal.service';
 
 const toNum = (value: unknown) => {
   const num = Number(value ?? 0);
@@ -41,10 +42,7 @@ const sessionConditions = (f: CashReportFilters) => {
 };
 
 /** Ingreso no revertido: el reverso es un egreso 'reverso' del mismo pedido/cuenta en el turno (no copia la propina) */
-const notReversedIncome = sql`NOT EXISTS (SELECT 1 FROM cash_movements r WHERE r.session_id = ${cashMovements.sessionId}
-  AND r.movement_type = 'expense' AND r.reference = 'reverso'
-  AND r.order_id IS NOT DISTINCT FROM ${cashMovements.orderId}
-  AND r.split_id IS NOT DISTINCT FROM ${cashMovements.splitId})`;
+const notReversedIncome = notReversedIncomeSql({ id: cashMovements.id, sessionId: cashMovements.sessionId, orderId: cashMovements.orderId, splitId: cashMovements.splitId, reference: cashMovements.reference });
 
 // Clase de cada movimiento: los manuales (gastos e ingresos de caja) van aparte de los ajustes
 // automáticos (reverso por anulación o cambio de documento, devolución, cambio de forma de pago).
@@ -79,8 +77,7 @@ const sessionParticipantNamesSql = () =>
 /** Propinas del turno (ya incluidas en los ingresos), sin los cobros revertidos */
 const sessionTipsSql = () =>
   sql<string>`(SELECT COALESCE(SUM(m.tip_amount), 0) FROM cash_movements m WHERE m.session_id = ${cashSessions.id} AND m.movement_type = 'income'
-    AND NOT EXISTS (SELECT 1 FROM cash_movements r WHERE r.session_id = m.session_id AND r.movement_type = 'expense' AND r.reference = 'reverso'
-      AND r.order_id IS NOT DISTINCT FROM m.order_id AND r.split_id IS NOT DISTINCT FROM m.split_id))`;
+    AND ${notReversedIncomeSql(movementCols('m'))})`;
 
 /**
  * Resumen de caja: KPIs de movimientos y turnos + series diarias + desgloses
@@ -343,8 +340,8 @@ export const getCashReportMovements = async (
       tipAmount: cashMovements.tipAmount,
       reference: cashMovements.reference,
       orderCode: orderCodeSql(orders.trackingCode, cashMovements.orderId, cashMovements.splitId),
-      documentNumber: movementDocumentSql('document_number', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt),
-      documentType: movementDocumentSql('document_type', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt),
+      documentNumber: movementDocumentSql('document_number', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt, cashMovements.reference),
+      documentType: movementDocumentSql('document_type', cashMovements.orderId, cashMovements.splitId, cashMovements.createdAt, cashMovements.reference),
       createdBy: cashMovements.createdBy,
       // manual_expense | manual_income | sale | reversal | refund | payment_change | withdrawal | deposit
       kind: movementKindExpr,
