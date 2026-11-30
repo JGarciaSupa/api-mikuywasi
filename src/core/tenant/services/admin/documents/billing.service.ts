@@ -1791,6 +1791,8 @@ export async function voidDocument(
         eq(billingDocuments.orderId, doc.orderId),
         eq(billingDocuments.status, 'issued'),
         sql`${billingDocuments.documentType} NOT IN ('nota_de_credito', 'cortesia')`,
+        // El CT de una cuenta dividida es independiente: solo lo "acompaña" un comprobante de esa misma cuenta
+        sql`${billingDocuments.splitId} IS NOT DISTINCT FROM ${doc.splitId ?? null}`,
       ))
       .limit(1);
     if (saleDoc) {
