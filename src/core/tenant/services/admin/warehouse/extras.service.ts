@@ -60,6 +60,7 @@ export async function createExtraGroup(data: {
   isMultiple?: boolean;
   maxSelections?: number | null;
   isRequired?: boolean;
+  allowRepeat?: boolean;
 }) {
   const db = getTenantDb();
   const [row] = await db.insert(productExtraGroups).values({
@@ -69,6 +70,7 @@ export async function createExtraGroup(data: {
     isMultiple: data.isMultiple ?? true,
     maxSelections: data.maxSelections ?? null,
     isRequired: data.isRequired ?? false,
+    allowRepeat: data.allowRepeat ?? false,
   }).returning();
   return row;
 }
@@ -79,6 +81,7 @@ export async function updateExtraGroup(id: number, data: Partial<{
   isMultiple: boolean;
   maxSelections: number | null;
   isRequired: boolean;
+  allowRepeat: boolean;
   isActive: boolean;
 }>) {
   const db = getTenantDb();
@@ -162,7 +165,12 @@ export async function getExtrasForProduct(productId: number) {
   const db = getTenantDb();
 
   const assignments = await db
-    .select({ groupId: productExtraGroupAssignments.groupId, extraIds: productExtraGroupAssignments.extraIds })
+    .select({
+      groupId: productExtraGroupAssignments.groupId,
+      extraIds: productExtraGroupAssignments.extraIds,
+      minSelections: productExtraGroupAssignments.minSelections,
+      maxSelections: productExtraGroupAssignments.maxSelections,
+    })
     .from(productExtraGroupAssignments)
     .where(eq(productExtraGroupAssignments.productId, productId));
 
@@ -170,6 +178,7 @@ export async function getExtrasForProduct(productId: number) {
 
   const groupIds = assignments.map((a) => a.groupId);
   const extraIdsByGroup = new Map(assignments.map((a) => [a.groupId, a.extraIds]));
+  const rulesByGroup = new Map(assignments.map((a) => [a.groupId, a]));
 
   const groups = await db
     .select()
@@ -186,8 +195,15 @@ export async function getExtrasForProduct(productId: number) {
   return groups.map((g) => {
     const allowedIds = extraIdsByGroup.get(g.id);
     const groupExtras = extras.filter((e) => e.groupId === g.id);
+    // Reglas efectivas para este producto: las de la asignación o, si no tiene, las del grupo
+    const rules = rulesByGroup.get(g.id);
+    const maxSelections = rules?.maxSelections ?? g.maxSelections ?? null;
+    const minSelections = rules?.minSelections ?? (g.isRequired ? 1 : 0);
     return {
       ...g,
+      maxSelections,
+      minSelections,
+      isRequired: minSelections > 0,
       extras: allowedIds ? groupExtras.filter((e) => allowedIds.includes(e.id)) : groupExtras,
     };
   });
@@ -203,6 +219,8 @@ export async function getProductsForGroup(groupId: number) {
       name: products.name,
       isActive: products.isActive,
       extraIds: productExtraGroupAssignments.extraIds,
+      minSelections: productExtraGroupAssignments.minSelections,
+      maxSelections: productExtraGroupAssignments.maxSelections,
     })
     .from(productExtraGroupAssignments)
     .innerJoin(products, eq(productExtraGroupAssignments.productId, products.id))
@@ -229,7 +247,13 @@ export async function getBrandIdForProduct(productId: number): Promise<number | 
  * extraIds = undefined/null → el producto ofrece todos los extras del grupo.
  * extraIds = [..]           → el producto solo ofrece esos extras puntuales del grupo.
  */
-export async function assignGroupToProduct(productId: number, groupId: number, extraIds?: number[] | null) {
+export async function assignGroupToProduct(
+  productId: number,
+  groupId: number,
+  extraIds?: number[] | null,
+  // undefined = no cambiar; null = usar las del grupo
+  rules?: { minSelections?: number | null; maxSelections?: number | null },
+) {
   const db = getTenantDb();
 
   const productBrandId = await getBrandIdForProduct(productId);
@@ -243,10 +267,18 @@ export async function assignGroupToProduct(productId: number, groupId: number, e
 
   const [row] = await db
     .insert(productExtraGroupAssignments)
-    .values({ productId, groupId, extraIds: normalizedExtraIds })
+    .values({
+      productId, groupId, extraIds: normalizedExtraIds,
+      minSelections: rules?.minSelections ?? null,
+      maxSelections: rules?.maxSelections ?? null,
+    })
     .onConflictDoUpdate({
       target: [productExtraGroupAssignments.productId, productExtraGroupAssignments.groupId],
-      set: { extraIds: normalizedExtraIds },
+      set: {
+        extraIds: normalizedExtraIds,
+        ...(rules?.minSelections !== undefined ? { minSelections: rules.minSelections } : {}),
+        ...(rules?.maxSelections !== undefined ? { maxSelections: rules.maxSelections } : {}),
+      },
     })
     .returning();
   return row;

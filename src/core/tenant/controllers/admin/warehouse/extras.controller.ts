@@ -109,8 +109,11 @@ export const getProductExtraGroups = async (c: Context) => {
 export const assignGroupToProduct = async (c: Context) => {
   try {
     const productId = parseInt(c.req.param('id'));
-    const { groupId, extraIds } = await c.req.json();
-    await extrasService.assignGroupToProduct(productId, groupId, extraIds ?? null);
+    const { groupId, extraIds, minSelections, maxSelections } = await c.req.json();
+    if (minSelections != null && maxSelections != null && Number(minSelections) > Number(maxSelections)) {
+      return c.json({ success: false, message: 'El mínimo no puede ser mayor que el máximo' }, 400);
+    }
+    await extrasService.assignGroupToProduct(productId, groupId, extraIds ?? null, { minSelections, maxSelections });
     return c.json({ success: true });
   } catch (error: any) {
     return c.json({ success: false, message: safeMessage(error, 'Error interno del servidor') }, 400);
