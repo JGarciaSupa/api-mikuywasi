@@ -750,6 +750,13 @@
       "when": 1795600000000,
       "tag": "0106_add_branch_require_own_shift_to_order",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1795700000000,
+      "tag": "0107_add_extras_quantity_rules",
+      "breakpoints": true
     }
   ]
 }

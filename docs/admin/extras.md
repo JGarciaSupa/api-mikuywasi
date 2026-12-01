@@ -59,3 +59,12 @@ Quita la regla automática. Los productos ya vinculados se quedan como están. P
 | `POST/PATCH/DELETE /extra-groups[/:id]`, `POST/PATCH/DELETE /extra-groups/:groupId/extras[/:id]` | `menu.gestionar_extras` |
 | `POST /:id/extra-groups`, `DELETE /:id/extra-groups/:groupId` | `menu.gestionar_extras` o `menu.gestionar_productos` |
 | Lecturas (`GET /extra-groups/all`, `/extra-groups/:id`, `/extra-groups/:id/products`, `/:id/extra-groups`) | Solo sesión |
+
+
+## Reglas por producto y "elegir por cantidad" (migración tenant `0107`)
+
+- `product_extra_groups.allow_repeat` (`allowRepeat`): el grupo se elige **por cantidad** — cada opción lleva contador (2 Fresa + 1 Vainilla) y el mínimo/máximo cuentan **unidades**. Apagado: cuentan opciones distintas (comportamiento anterior).
+- `product_extra_group_assignments.min_selections` / `max_selections`: reglas del grupo **para ese producto** (null = las del grupo). Un solo grupo "Sabor" sirve para 1, 2 o 3 bolas.
+- `POST /products/:id/extra-groups` acepta `minSelections` / `maxSelections` (opcionales; ausentes = sin cambio; null = volver a las del grupo; mínimo ≤ máximo).
+- `GET /products/:id/extra-groups` devuelve por grupo las reglas **efectivas**: `minSelections`, `maxSelections`, `isRequired = minSelections > 0` y `allowRepeat`.
+- Las cantidades viajan como siempre en `extras: [{ extraId, qty }]` (`order_item_extras.qty`).

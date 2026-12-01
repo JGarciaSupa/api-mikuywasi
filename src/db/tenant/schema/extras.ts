@@ -17,6 +17,9 @@ export const productExtraGroups = pgTable('product_extra_groups', {
   isMultiple: boolean('is_multiple').default(true).notNull(),   // permite elegir más de uno
   maxSelections: integer('max_selections'),                      // null = sin límite
   isRequired: boolean('is_required').default(false).notNull(),  // cliente debe elegir al menos uno
+  // Elegir por cantidad: cada opción lleva su contador (ej. 2 Fresa + 1 Vainilla) y el límite
+  // cuenta UNIDADES, no opciones distintas. Apagado: el límite cuenta opciones distintas.
+  allowRepeat: boolean('allow_repeat').default(false).notNull(),
   isActive: boolean('is_active').default(true).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
@@ -31,6 +34,10 @@ export const productExtraGroupAssignments = pgTable('product_extra_group_assignm
   productId: integer('product_id').notNull().references(() => products.id, { onDelete: 'cascade' }),
   groupId: integer('group_id').notNull().references(() => productExtraGroups.id, { onDelete: 'cascade' }),
   extraIds: jsonb('extra_ids').$type<number[] | null>().default(null),
+  // Reglas del grupo PARA ESTE PRODUCTO (null = las del grupo). Un solo grupo "Sabor" sirve para
+  // "Helado 1 bola" (1..1), "2 bolas" (2..2) y "3 bolas" (3..3) sin duplicar grupos ni opciones.
+  minSelections: integer('min_selections'),
+  maxSelections: integer('max_selections'),
 }, (table) => ({
   productGroupUnique: uniqueIndex('pega_product_group_unique_idx').on(table.productId, table.groupId),
   productIdx: index('pega_product_idx').on(table.productId),
