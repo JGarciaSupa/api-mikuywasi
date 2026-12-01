@@ -743,6 +743,13 @@
       "when": 1795500000000,
       "tag": "0105_add_cash_movement_reason",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1795600000000,
+      "tag": "0106_add_branch_require_own_shift_to_order",
+      "breakpoints": true
     }
   ]
 }

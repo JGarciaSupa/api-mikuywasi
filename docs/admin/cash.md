@@ -218,3 +218,9 @@ Filtro opcional `sessionId` (turno puntual) en **todos** los reportes de `/cash/
 ## Cobros revertidos (anular y volver a cobrar)
 
 Cada egreso `reference = 'reverso'` anula el cobro **más antiguo** aún vigente de su pedido/cuenta en el turno (`shared/cash-reversal.service.ts`, misma regla que `unreversedSaleIncomes`). Lo usan las propinas del turno, el resumen del reporte de cajas y las propinas por mozo. La liquidación aplica la misma regla: el cobro revertido y su reverso no cuentan como cobrado ni como egreso, y cada cobro suma solo a su comprobante (anulado o vigente). Antes, un reverso descartaba todos los cobros de la cuenta (una cuenta anulada y vuelta a cobrar perdía su propina nueva).
+
+
+## Exigir turno propio para comandar (por sucursal, encendido por defecto)
+
+`branches.require_own_shift_to_order` (migración tenant `0106`, default `true`; se edita con `PATCH /branches/:id` → `requireOwnShiftToOrder`).
+Con la opción encendida, `POST /waiter/orders` responde **409** `{ code: 'OWN_SHIFT_REQUIRED' }` si quien crea el pedido tiene `caja.abrir_sesion` y **no** tiene su propio turno abierto en la sucursal: su venta caería en el turno de otro cajero. Los mozos (sin ese permiso) siguen comandando con el turno abierto de la sucursal, como antes. Apagada, vale la regla anterior (cualquier turno abierto de la sucursal).

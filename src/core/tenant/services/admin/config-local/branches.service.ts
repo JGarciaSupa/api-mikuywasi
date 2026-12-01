@@ -132,6 +132,7 @@ export interface CreateBranchInput {
   requireCashTerminal?: boolean;
   requireCashLocation?: boolean;
   sharedCashSession?: boolean;
+  requireOwnShiftToOrder?: boolean;
   allowCashSessionChoice?: boolean;
   waitersOwnTablesOnly?: boolean;
 }
@@ -257,6 +258,7 @@ export async function updateBranch(id: number, data: Partial<CreateBranchInput>)
   if (data.requireCashTerminal !== undefined) updateData.requireCashTerminal = data.requireCashTerminal;
   if (data.requireCashLocation !== undefined) updateData.requireCashLocation = data.requireCashLocation;
   if (data.sharedCashSession !== undefined) updateData.sharedCashSession = data.sharedCashSession;
+  if (data.requireOwnShiftToOrder !== undefined) updateData.requireOwnShiftToOrder = data.requireOwnShiftToOrder;
   if (data.allowCashSessionChoice !== undefined) updateData.allowCashSessionChoice = data.allowCashSessionChoice;
   if (data.waitersOwnTablesOnly !== undefined) updateData.waitersOwnTablesOnly = data.waitersOwnTablesOnly;
 
@@ -326,4 +328,15 @@ export async function getMyBranches(userId: number) {
     .innerJoin(branches, eq(userBranches.branchId, branches.id))
     .where(eq(userBranches.userId, userId));
   return results;
+}
+
+
+/** ¿La sucursal exige turno propio para comandar a quien tiene permiso de caja? (sin sucursal: no) */
+export async function branchRequiresOwnShiftToOrder(branchId: number): Promise<boolean> {
+  const db = getTenantDb();
+  const [row] = await db
+    .select({ requireOwnShiftToOrder: branches.requireOwnShiftToOrder })
+    .from(branches)
+    .where(eq(branches.id, branchId));
+  return row?.requireOwnShiftToOrder ?? false;
 }
