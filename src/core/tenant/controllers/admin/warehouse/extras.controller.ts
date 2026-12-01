@@ -1,5 +1,5 @@
 import type { Context } from 'hono';
-import { safeMessage } from '@/utils/errors';
+import { safeMessage, InUseError } from '@/utils/errors';
 import { parseIdParam } from '@/utils/helpers';
 import * as extrasService from '../../../services/admin/warehouse/extras.service';
 import type { BulkAssignGroupByCategoryInput } from '../../../validations/admin/warehouse/extras.validation';
@@ -53,10 +53,18 @@ export const updateExtraGroup = async (c: Context) => {
 export const deleteExtraGroup = async (c: Context) => {
   try {
     const id = parseInt(c.req.param('id'));
-    await extrasService.deleteExtraGroup(id);
-    return c.json({ success: true });
+    const result = await extrasService.deleteExtraGroup(id, c.req.query('force') === 'true');
+    if (!result) return c.json({ success: false, message: 'Grupo no encontrado' }, 404);
+    return c.json({
+      success: true,
+      data: result,
+      message: result.archived ? 'Grupo archivado: tenía ventas, quedó inactivo y sin productos vinculados' : 'Grupo eliminado',
+    });
   } catch (error: any) {
-    return c.json({ success: false, message: safeMessage(error, 'Error interno del servidor') }, 400);
+    if (error instanceof InUseError) {
+      return c.json({ success: false, requiresConfirmation: true, references: error.references, message: error.message }, 409);
+    }
+    return c.json({ success: false, message: safeMessage(error, 'No se pudo eliminar el grupo') }, 400);
   }
 };
 
@@ -87,10 +95,18 @@ export const updateExtra = async (c: Context) => {
 export const deleteExtra = async (c: Context) => {
   try {
     const id = parseInt(c.req.param('id'));
-    await extrasService.deleteExtra(id);
-    return c.json({ success: true });
+    const result = await extrasService.deleteExtra(id, c.req.query('force') === 'true');
+    if (!result) return c.json({ success: false, message: 'Opción no encontrada' }, 404);
+    return c.json({
+      success: true,
+      data: result,
+      message: result.archived ? 'Opción desactivada: tenía ventas' : 'Opción eliminada',
+    });
   } catch (error: any) {
-    return c.json({ success: false, message: safeMessage(error, 'Error interno del servidor') }, 400);
+    if (error instanceof InUseError) {
+      return c.json({ success: false, requiresConfirmation: true, references: error.references, message: error.message }, 409);
+    }
+    return c.json({ success: false, message: safeMessage(error, 'No se pudo eliminar la opción') }, 400);
   }
 };
 
