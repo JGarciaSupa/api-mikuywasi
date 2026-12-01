@@ -48,6 +48,14 @@ Reglas automáticas del grupo. Permiso: `menu.gestionar_extras`.
 { "success": true, "data": [{ "categoryId": 5, "categoryName": "Bebidas", "parentId": null, "includeSubcategories": true }] }
 ```
 
+## DELETE `/extra-groups/:id` y `/extra-groups/:groupId/extras/:id`
+
+Sin ventas: se borra (`data.archived = false`). Si alguna opción ya está en pedidos (`order_item_extras`, historial de la venta), responde **409** `{ requiresConfirmation: true, references: <n.º de pedidos>, message }`. Reintentando con `?force=true`:
+- **Grupo**: se archiva (`is_active = false`, se quitan sus asignaciones a productos y sus vínculos por categoría). `data.archived = true`.
+- **Opción**: se desactiva (`is_active = false`). `data.archived = true`.
+
+Los pedidos antiguos siguen mostrando las opciones. Antes devolvía "Error interno del servidor" (violación de FK).
+
 ## DELETE `/extra-groups/:id/category-links/:categoryId`
 
 Quita la regla automática. Los productos ya vinculados se quedan como están. Permiso: `menu.gestionar_extras`.

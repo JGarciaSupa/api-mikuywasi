@@ -1,10 +1,11 @@
-import { eq, and, asc, inArray, or, isNull } from 'drizzle-orm';
+import { eq, and, asc, inArray, or, isNull, countDistinct } from 'drizzle-orm';
 import {
   productExtraGroups,
   productExtraGroupAssignments,
   productExtraGroupCategoryLinks,
   productExtras,
   orderItemExtras,
+  orderItems,
   items,
   recipes,
   recipeLines,
@@ -13,6 +14,7 @@ import {
   branches,
 } from '../../../../../db/tenant/schema';
 import { getTenantDb, type TenantDb } from '../../../../../utils/tenant-context';
+import { InUseError } from '@/utils/errors';
 import { toNum, roundQty, roundMoney } from './shared/numbers';
 import { fetchItemWithUnits } from './shared/item-select';
 
@@ -93,9 +95,45 @@ export async function updateExtraGroup(id: number, data: Partial<{
   return row;
 }
 
-export async function deleteExtraGroup(id: number) {
+// Pedidos que usaron alguna opción de estos extras. order_item_extras referencia product_extras
+// sin cascada (es el historial de la venta): un extra vendido no se puede borrar.
+async function countOrdersUsingExtras(db: TenantDb, where: ReturnType<typeof eq>) {
+  const [row] = await db
+    .select({ orders: countDistinct(orderItems.orderId) })
+    .from(orderItemExtras)
+    .innerJoin(productExtras, eq(productExtras.id, orderItemExtras.extraId))
+    .innerJoin(orderItems, eq(orderItems.id, orderItemExtras.orderItemId))
+    .where(where);
+  return Number(row?.orders ?? 0);
+}
+
+/**
+ * Borra el grupo. Si alguna de sus opciones ya se vendió, no se puede borrar sin perder el
+ * historial: sin `force` lanza InUseError; con `force` lo ARCHIVA (inactivo, sin productos ni
+ * categorías vinculadas), y los pedidos antiguos siguen mostrando sus opciones.
+ */
+export async function deleteExtraGroup(id: number, force = false): Promise<{ archived: boolean } | null> {
   const db = getTenantDb();
-  await db.delete(productExtraGroups).where(eq(productExtraGroups.id, id));
+  const [group] = await db.select({ id: productExtraGroups.id, name: productExtraGroups.name }).from(productExtraGroups).where(eq(productExtraGroups.id, id));
+  if (!group) return null;
+
+  const used = await countOrdersUsingExtras(db, eq(productExtras.groupId, id));
+  if (used === 0) {
+    await db.delete(productExtraGroups).where(eq(productExtraGroups.id, id));
+    return { archived: false };
+  }
+  if (!force) {
+    throw new InUseError(
+      `"${group.name}" tiene opciones usadas en ${used} pedido(s). No se puede borrar sin perder ese historial: se archivará (queda inactivo y se quita de todos los productos y categorías). ¿Deseas archivarlo?`,
+      used,
+    );
+  }
+  await db.transaction(async (tx) => {
+    await tx.update(productExtraGroups).set({ isActive: false }).where(eq(productExtraGroups.id, id));
+    await tx.delete(productExtraGroupAssignments).where(eq(productExtraGroupAssignments.groupId, id));
+    await tx.delete(productExtraGroupCategoryLinks).where(eq(productExtraGroupCategoryLinks.groupId, id));
+  });
+  return { archived: true };
 }
 
 // ─── Extras individuales ─────────────────────────────────────────────────────
@@ -154,9 +192,25 @@ export async function updateExtra(id: number, data: Partial<{
   return row;
 }
 
-export async function deleteExtra(id: number) {
+/** Igual que el grupo: una opción ya vendida no se borra; con `force` se desactiva. */
+export async function deleteExtra(id: number, force = false): Promise<{ archived: boolean } | null> {
   const db = getTenantDb();
-  await db.delete(productExtras).where(eq(productExtras.id, id));
+  const [extra] = await db.select({ id: productExtras.id, name: productExtras.name }).from(productExtras).where(eq(productExtras.id, id));
+  if (!extra) return null;
+
+  const used = await countOrdersUsingExtras(db, eq(productExtras.id, id));
+  if (used === 0) {
+    await db.delete(productExtras).where(eq(productExtras.id, id));
+    return { archived: false };
+  }
+  if (!force) {
+    throw new InUseError(
+      `"${extra.name}" se usó en ${used} pedido(s). No se puede borrar sin perder ese historial: se desactivará y dejará de ofrecerse. ¿Deseas desactivarla?`,
+      used,
+    );
+  }
+  await db.update(productExtras).set({ isActive: false }).where(eq(productExtras.id, id));
+  return { archived: true };
 }
 
 // ─── Asignación de grupos a productos ───────────────────────────────────────
