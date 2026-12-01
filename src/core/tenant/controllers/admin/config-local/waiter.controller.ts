@@ -6,7 +6,8 @@ import * as waiterOrderService from '../../../services/admin/config-local/waiter
 import * as orderService from '../../../services/admin/documents/order.service';
 import * as cashService from '../../../services/admin/documents/cash.service';
 import { getAuditActor } from '@/utils/helpers';
-import { hasPermission } from '@/utils/permissions';
+import { hasPermission, hasPermissionLive } from '@/utils/permissions';
+import * as branchesService from '../../../services/admin/config-local/branches.service';
 import { ownTablesScope } from '../../../middleware/waiter-scope.middleware';
 
 /**
@@ -47,6 +48,22 @@ export const createWaiterOrderController = async (c: Context) => {
     //    si está en varios, el que indica el equipo (X-Cash-Session / caja vinculada). Un turno suyo
     //    en otra sucursal no se usa: el pedido va al turno de una caja de esta sucursal.
     let activeSession = await cashService.getActiveSessionForUserInBranch(userId, body.branchId != null ? Number(body.branchId) : null);
+
+    // 1b. "Exigir turno propio para comandar" (configurable por sucursal, encendido por defecto): quien
+    //     tiene permiso de caja debe abrir SU turno; si no, su venta caería en el turno de otro cajero.
+    //     Los mozos (sin caja.abrir_sesion) siguen comandando con el turno abierto de la sucursal.
+    if (!activeSession && body.branchId != null
+      && await branchesService.branchRequiresOwnShiftToOrder(Number(body.branchId))
+      && await hasPermissionLive(c, 'caja.abrir_sesion')) {
+      return c.json(
+        {
+          success: false,
+          code: 'OWN_SHIFT_REQUIRED',
+          message: 'Abre tu turno de caja para comandar: tienes permiso de caja y esta sucursal exige turno propio para registrar pedidos.',
+        },
+        409,
+      );
+    }
 
     // 2. Si no tiene turno propio (ej. es un mozo), verificar si envió cashSessionId de una caja abierta de la sede.
     if (!activeSession && body.cashSessionId) {

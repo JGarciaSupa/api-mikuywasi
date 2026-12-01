@@ -37,6 +37,7 @@ export const createBranchSchema = z.object({
   requireCashTerminal: z.boolean().optional(),
   requireCashLocation: z.boolean().optional(),
   sharedCashSession: z.boolean().optional(),
+  requireOwnShiftToOrder: z.boolean().optional(),
   allowCashSessionChoice: z.boolean().optional(),
   waitersOwnTablesOnly: z.boolean().optional(),
   address: addressSchema,
