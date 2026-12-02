@@ -36,6 +36,7 @@ import { buildSunatCargos, buildSunatDetalle, buildSunatTotales } from './sunat-
 import { masterDb } from '../../../../../db';
 import { countries, identityDocumentTypes } from '../../../../../db/master/schema';
 import { orderCodeSql, orderCodeWithSplit } from '../../shared/order-code.service';
+import { getDocumentLogoDataUrl } from '../../shared/document-logo.service';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -1543,7 +1544,9 @@ export async function getDocumentReceipt(id: number, userId?: number) {
     .where(eq(branches.id, doc.branchId));
 
   // Emisor: snapshot del documento si existe; si no, desde el facturador (y se congela)
-  const emisor = await resolveDocumentEmisor(db, doc);
+  const emisorSnapshot = await resolveDocumentEmisor(db, doc);
+  // logoUrl llegaba como clave cruda de R2 (y en WebP): el PDF nunca mostraba el logo
+  const emisor = { ...emisorSnapshot, logoUrl: await getDocumentLogoDataUrl(emisorSnapshot.logoUrl) };
   const issueDate = doc.issuedAt ? new Date(doc.issuedAt) : new Date();
   const dueDate = new Date(issueDate);
   const currencyLabel = doc.currency === 'USD' ? 'Dólares' : 'Soles';
