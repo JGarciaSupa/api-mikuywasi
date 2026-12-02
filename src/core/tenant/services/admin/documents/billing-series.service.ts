@@ -126,6 +126,20 @@ export async function getSeriesById(id: number) {
   return row ? addVirtualFields(row, await getTaxRateForRegister(row.registerId)) : null;
 }
 
+// SUNAT: en emisión electrónica (SEE del contribuyente / OSE) la boleta va con serie B### y la
+// factura con F### (### = 3 letras o números). Las series con E (E001, EB01) son del portal SOL y
+// las numéricas (0001) de comprobantes en papel o contingencia: SUNAT las rechaza por este canal.
+function validateElectronicSeries(documentType: string, series: string): void {
+  const prefix = documentType === 'factura' ? 'F' : documentType === 'boleta' ? 'B' : null;
+  if (!prefix) return;
+  if (!new RegExp(`^${prefix}[A-Z0-9]{3}$`).test(series)) {
+    throw new Error(
+      `La serie de una ${documentType} electrónica debe empezar con ${prefix} y tener 4 caracteres (ej. ${prefix}001; recibido: ${series}). `
+      + 'Las series con E son del portal de SUNAT y las numéricas son para comprobantes en papel: si este documento no se envía a SUNAT, desmarca "Enviar a facturación electrónica".',
+    );
+  }
+}
+
 function validateSeriesFormat(documentType: string, series: string): void {
   // La serie en base de datos guarda exactamente 4 dígitos (ej: 0001).
   if (documentType === 'factura' || documentType === 'boleta') {
@@ -415,7 +429,13 @@ export async function createOrLinkRegisterDocument(input: CreateRegisterDocument
         throw new Error(`La serie ${series} ya está registrada en el sistema para el comprobante ${documentType}.`);
       }
 
-      // Es de esta caja → actualizar datos base (edición).
+      // Es de esta caja → actualizar datos base (edición). La regla SUNAT se exige si cambia la
+      // serie o se activa el envío; editar otra cosa de una serie antigua no se bloquea.
+      const sendsToSunat = input.isActiveFacturacion ?? existingSeries.isActiveFacturacion;
+      if (sendsToSunat && (series !== existingSeries.series || !existingSeries.isActiveFacturacion)) {
+        validateElectronicSeries(documentType, series);
+      }
+
       const [updated] = await tx.update(cashRegisterDocumentSeries).set({
         receiptTypeCode: input.receiptTypeCode,
         series,
@@ -429,6 +449,8 @@ export async function createOrLinkRegisterDocument(input: CreateRegisterDocument
     }
 
     // No existe → crear la serie
+    if (input.isActiveFacturacion ?? true) validateElectronicSeries(documentType, series);
+
     const [created] = await tx.insert(cashRegisterDocumentSeries).values({
       registerId: input.registerId,
       series,
