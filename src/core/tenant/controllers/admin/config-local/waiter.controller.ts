@@ -96,7 +96,7 @@ export const createWaiterOrderController = async (c: Context) => {
       waiterId: body.waiterId ?? userId ?? null,
       cashSessionId: activeSession.id,
     };
-    const result = await tenantService.createOrder(orderPayload, 'preparing');
+    const result = await tenantService.createOrder(orderPayload, 'preparing', { validateExtras: true });
 
     const stockWarnings = await tenantService.triggerStockDischargeForOrder((result as any).id);
 
