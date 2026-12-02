@@ -180,7 +180,7 @@ Los importes van como número con dos decimales. En una nota de crédito, `refDa
 
 ## Series por caja: regla SUNAT (2026-12-02)
 
-`POST /cash-registers/:id/documents` (crear o editar la serie de una caja) valida, cuando `isActiveFacturacion` es `true`:
+`POST /billing/series/registers/:registerId/document` (crear o editar la serie de una caja) valida, cuando `isActiveFacturacion` es `true`:
 - Boleta (`03`): `^B[A-Z0-9]{3}$` (ej. B001). Factura (`01`): `^F[A-Z0-9]{3}$` (ej. F001).
 - Las series con `E` (E001, EB01) son del portal SOL de SUNAT y las numéricas (0001) de comprobantes en papel/contingencia: SUNAT las rechaza en emisión electrónica. Solo se aceptan si la serie no se envía a SUNAT.
 - Al editar, la regla se exige solo si cambia la serie o se activa el envío; una serie antigua puede seguir editándose en lo demás.
