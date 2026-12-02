@@ -28,7 +28,7 @@ Datos enriquecidos para generar en el frontend el PDF A4 (`ComprobantePDF`) y el
     // En boleta/factura va [] (la representación impresa debe coincidir con el XML de SUNAT).
     "courtesyLines": [ { "quantity": 1, "productName": "…", "shortName": null, "notes": null, "courtesyAmount": "48.00", "courtesyMotivo": "…" } ],
     "taxBreakdown": [ /* totales por impuesto */ ],
-    "emisor": { "ruc": "20123456789", "name": "RAZÓN SOCIAL", "address": "…", "logoUrl": "https://…" | null },
+    "emisor": { "ruc": "20123456789", "name": "RAZÓN SOCIAL", "address": "…", "logoUrl": "data:image/png;base64,…" | null },
     "branch": { "name": "…", "phone": null, "email": null, "address": "…" },
     "paymentSummary": { "paymentMethod": "…", "retentionPercentage": "0.00", "retentionAmount": "0.00", "chargedTotal": "100.00" } | null,
     "meta": { /* fechas, moneda, servicio, etiqueta del doc. del comprador */ }
@@ -47,6 +47,10 @@ Desde la migración tenant `0085_add_emisor_snapshot_to_billing_documents`:
    comprobante no depende del facturador ni cambia si la empresa se edita.
 3. Si el facturador no responde y no hay snapshot, `emisor` llega con campos vacíos (comportamiento anterior)
    y no se guarda nada.
+
+**Logo:** es el "Logo del Negocio" de Configuración (`brands.logo` de la primera marca). R2 lo guarda en WebP y el
+bucket no responde CORS, así que `emisor.logoUrl` llega como **data URL PNG** ya convertido por la API
+(`services/shared/document-logo.service.ts`, en caché por clave). Sin logo o si la descarga falla: `null`.
 
 # Facturación — Empresa del facturador por sucursal
 
