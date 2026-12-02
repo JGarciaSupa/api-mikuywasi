@@ -106,6 +106,20 @@ export async function getOrderDispatchPayload(orderId: string, branchId: number)
     groups.set(key, names);
     groupsByItem.set(row.orderItemId, groups);
   }
+  // Misma información estructurada (aditivo): la comanda imprime un sabor por línea con su cantidad
+  const extraGroupsByItem = new Map<number, { group: string; options: { name: string; qty: number }[] }[]>();
+  for (const row of extrasRows) {
+    if (!row.extraName) continue;
+    const list = extraGroupsByItem.get(row.orderItemId) ?? [];
+    const groupName = row.groupName?.trim() ?? '';
+    let entry = list.find((g) => g.group === groupName);
+    if (!entry) {
+      entry = { group: groupName, options: [] };
+      list.push(entry);
+    }
+    entry.options.push({ name: row.extraName, qty: row.qty });
+    extraGroupsByItem.set(row.orderItemId, list);
+  }
   for (const [orderItemId, groups] of groupsByItem) {
     extrasByItem.set(
       orderItemId,
@@ -126,6 +140,8 @@ export async function getOrderDispatchPayload(orderId: string, branchId: number)
       quantity: number;
       notes: string | null;
       modifiers: string[];
+      extraGroups: { group: string; options: { name: string; qty: number }[] }[];
+      alternatives: string[];
       selectedAlternatives: { name: string; extraPrice: number }[];
     }>;
   };
@@ -149,6 +165,8 @@ export async function getOrderDispatchPayload(orderId: string, branchId: number)
       quantity: item.quantity,
       notes: item.notes,
       modifiers: [...itemExtras, ...alternativeNames],
+      extraGroups: extraGroupsByItem.get(item.id) ?? [],
+      alternatives: alternativeNames as string[],
       selectedAlternatives: item.selectedAlternatives || [],
     };
 
