@@ -144,7 +144,11 @@ function validateSeriesFormat(documentType: string, series: string): void {
   // La serie en base de datos guarda exactamente 4 dígitos (ej: 0001).
   if (documentType === 'factura' || documentType === 'boleta') {
     if (!/^[fFbcFCBC\d][a-zA-Z\d]{3}$/.test(series) && !/^\d{4}$/.test(series)) {
-      throw new Error(`La serie debe tener exactamente 4 caracteres alfanuméricos (recibido: ${series})`);
+      const prefix = documentType === 'factura' ? 'F' : 'B';
+      throw new Error(
+        `La serie de una ${documentType} debe empezar con ${prefix} (electrónica, ej. ${prefix}001) o tener 4 números (en papel, ej. 0001); recibido: ${series}. `
+        + 'Las series con E son del portal de SUNAT y no se pueden usar desde el sistema.',
+      );
     }
   }
 }
