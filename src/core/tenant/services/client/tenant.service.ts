@@ -1,3 +1,4 @@
+import { priceOrderItemExtras } from '../shared/extras-pricing.service';
 import { brands, banners, socialLinks, categories, products, tables, paymentMethods, orders, orderItems, orderItemExtras, productExtras, recipes, recipeLines, items, branches, branchRecipeAreas, stockSnapshot, storageAreas, productSalesChannelPrices, salesChannels, users } from '../../../../db/tenant/schema';
 import { eq, and, or, isNull, inArray, isNotNull, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
@@ -400,7 +401,12 @@ const generateTrackingCode = async (tx: any): Promise<string> => {
 /**
  * Crear un nuevo pedido (con NanoID y reintentos en colisión)
  */
-export const createOrder = async (orderData: any, initialStatus: 'pending' | 'confirmed' | 'preparing' | 'dispatched' | 'ready_for_pickup' | 'completed' | 'cancelled' = 'pending') => {
+export const createOrder = async (
+  orderData: any,
+  initialStatus: 'pending' | 'confirmed' | 'preparing' | 'dispatched' | 'ready_for_pickup' | 'completed' | 'cancelled' = 'pending',
+  // POS/mozo: exige el mínimo/máximo de extras en el servidor (la tienda pública no, por compatibilidad)
+  options: { validateExtras?: boolean } = {},
+) => {
   const db = getTenantDb();
   const items = Array.isArray(orderData.items) ? orderData.items : [];
   const branchId = await resolveOrderBranchId(db, orderData.branchId);
@@ -461,12 +467,7 @@ export const createOrder = async (orderData: any, initialStatus: 'pending' | 'co
             .filter((id: number) => Number.isFinite(id) && id > 0)
         )) as number[];
 
-        const extraIds = Array.from(new Set(
-          items.flatMap((item: any) => (item.extras ?? []).map((extra: any) => Number(extra.extraId)))
-            .filter((id: number) => Number.isFinite(id) && id > 0)
-        )) as number[];
-
-        const [productRows, channelPriceRows, extraRows, recipeUnitCosts] = await Promise.all([
+        const [productRows, channelPriceRows, recipeUnitCosts] = await Promise.all([
           productIds.length
             // FOR UPDATE bloquea las filas de producto durante la transacción para que dos
             // pedidos concurrentes no puedan sobrevender el mismo stock manual.
@@ -480,15 +481,11 @@ export const createOrder = async (orderData: any, initialStatus: 'pending' | 'co
               )
             )
             : Promise.resolve([] as any[]),
-          extraIds.length
-            ? tx.select().from(productExtras).where(inArray(productExtras.id, extraIds))
-            : Promise.resolve([] as any[]),
           resolveRecipeUnitCosts(tx, productIds),
         ]);
 
         const productMap = new Map<number, any>(productRows.map((product) => [product.id, product]));
         const channelPriceMap = new Map<number, any>(channelPriceRows.map((row) => [row.productId, row]));
-        const extraMap = new Map<number, any>(extraRows.map((extra) => [extra.id, extra]));
 
         const computedItems: Array<any> = [];
         const orderTaxMap = new Map<string, {
@@ -524,13 +521,12 @@ export const createOrder = async (orderData: any, initialStatus: 'pending' | 'co
             0
           );
 
-          const selectedExtras = Array.isArray(rawItem.extras) ? rawItem.extras : [];
-          const extrasTotal = selectedExtras.reduce((sum: number, sel: any) => {
-            const extra = extraMap.get(Number(sel.extraId));
-            if (!extra) return sum;
-            const qty = Math.max(1, Math.round(toNum(sel.qty)));
-            return sum + (toNum(extra.price) * qty);
-          }, 0);
+          // Extras por unidad del producto, con las unidades gratis del producto (ver extras-pricing)
+          const pricedExtras = await priceOrderItemExtras(
+            tx as any, product, quantity, Array.isArray(rawItem.extras) ? rawItem.extras : [],
+            { validate: options.validateExtras },
+          );
+          const extrasTotal = pricedExtras.total;
 
           const grossLine = roundMoney(
             (resolvedUnitPrice * quantity) +
@@ -578,17 +574,7 @@ export const createOrder = async (orderData: any, initialStatus: 'pending' | 'co
             notes: rawItem.notes ?? null,
             totalPrice: lineTax.lineTotal.toFixed(2),
             taxSnapshot: lineTax.taxSnapshot,
-            extras: selectedExtras.map((sel: any) => {
-              const extra = extraMap.get(Number(sel.extraId));
-              if (!extra) return null;
-              const qty = Math.max(1, Math.round(toNum(sel.qty)));
-              return {
-                extraId: Number(sel.extraId),
-                qty,
-                unitPrice: toNum(extra.price).toFixed(2),
-                totalPrice: roundMoney(toNum(extra.price) * qty).toFixed(2),
-              };
-            }).filter(Boolean),
+            extras: pricedExtras.rows,
           });
         }
 
@@ -840,7 +826,8 @@ export const validateOrderStockBeforeCreate = async (orderData: any) => {
           const [directItem] = await db.select().from(items).where(eq(items.id, extra.itemId));
           if (!directItem) continue;
 
-          const totalQty = roundQty(sel.qty * toNum(extra.itemQty));
+          // Extras por unidad del producto
+          const totalQty = roundQty(sel.qty * toNum(oi.quantity || 1) * toNum(extra.itemQty));
           const key = `${extra.itemId}-${targetAreaId}`;
           const existing = requiredByItemAndArea.get(key);
           if (existing) {
@@ -863,7 +850,7 @@ export const validateOrderStockBeforeCreate = async (orderData: any) => {
             if (rl.isOptional) continue;
             const [item] = await db.select().from(items).where(eq(items.id, rl.itemId));
             if (!item?.recipeDischarge) continue;
-            let qty = toNum(rl.qty) * sel.qty;
+            let qty = toNum(rl.qty) * sel.qty * toNum(oi.quantity || 1);
             if (rl.isCost && toNum(item.conversionFactor) > 0) {
               qty = qty / toNum(item.conversionFactor);
             }

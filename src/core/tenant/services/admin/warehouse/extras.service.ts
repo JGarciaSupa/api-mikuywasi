@@ -1,4 +1,4 @@
-import { eq, and, asc, inArray, or, isNull, countDistinct } from 'drizzle-orm';
+import { eq, and, asc, inArray, or, isNull, countDistinct, sql } from 'drizzle-orm';
 import {
   productExtraGroups,
   productExtraGroupAssignments,
@@ -224,6 +224,7 @@ export async function getExtrasForProduct(productId: number) {
       extraIds: productExtraGroupAssignments.extraIds,
       minSelections: productExtraGroupAssignments.minSelections,
       maxSelections: productExtraGroupAssignments.maxSelections,
+      includedQty: productExtraGroupAssignments.includedQty,
     })
     .from(productExtraGroupAssignments)
     .where(eq(productExtraGroupAssignments.productId, productId));
@@ -258,6 +259,7 @@ export async function getExtrasForProduct(productId: number) {
       maxSelections,
       minSelections,
       isRequired: minSelections > 0,
+      includedQty: rules?.includedQty ?? 0,
       extras: allowedIds ? groupExtras.filter((e) => allowedIds.includes(e.id)) : groupExtras,
     };
   });
@@ -275,6 +277,7 @@ export async function getProductsForGroup(groupId: number) {
       extraIds: productExtraGroupAssignments.extraIds,
       minSelections: productExtraGroupAssignments.minSelections,
       maxSelections: productExtraGroupAssignments.maxSelections,
+      includedQty: productExtraGroupAssignments.includedQty,
     })
     .from(productExtraGroupAssignments)
     .innerJoin(products, eq(productExtraGroupAssignments.productId, products.id))
@@ -306,7 +309,7 @@ export async function assignGroupToProduct(
   groupId: number,
   extraIds?: number[] | null,
   // undefined = no cambiar; null = usar las del grupo
-  rules?: { minSelections?: number | null; maxSelections?: number | null },
+  rules?: { minSelections?: number | null; maxSelections?: number | null; includedQty?: number },
 ) {
   const db = getTenantDb();
 
@@ -325,6 +328,7 @@ export async function assignGroupToProduct(
       productId, groupId, extraIds: normalizedExtraIds,
       minSelections: rules?.minSelections ?? null,
       maxSelections: rules?.maxSelections ?? null,
+      includedQty: rules?.includedQty ?? 0,
     })
     .onConflictDoUpdate({
       target: [productExtraGroupAssignments.productId, productExtraGroupAssignments.groupId],
@@ -332,6 +336,7 @@ export async function assignGroupToProduct(
         extraIds: normalizedExtraIds,
         ...(rules?.minSelections !== undefined ? { minSelections: rules.minSelections } : {}),
         ...(rules?.maxSelections !== undefined ? { maxSelections: rules.maxSelections } : {}),
+        ...(rules?.includedQty !== undefined ? { includedQty: rules.includedQty } : {}),
       },
     })
     .returning();
@@ -583,10 +588,12 @@ export async function buildExtrasDischargeLines(
   const extras = await db
     .select({
       extra: productExtras,
-      qty: orderItemExtras.qty,
+      // Extras por unidad del producto: lo consumido = unidades por helado × cantidad de la línea
+      qty: sql<number>`${orderItemExtras.qty} * ${orderItems.quantity}`.mapWith(Number),
     })
     .from(orderItemExtras)
     .innerJoin(productExtras, eq(orderItemExtras.extraId, productExtras.id))
+    .innerJoin(orderItems, eq(orderItems.id, orderItemExtras.orderItemId))
     .where(eq(orderItemExtras.orderItemId, orderItemId));
 
   const lines: { itemId: number; qty: number; unit: string; avgPrice: number; lineCost: number }[] = [];

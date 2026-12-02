@@ -76,3 +76,10 @@ Quita la regla automática. Los productos ya vinculados se quedan como están. P
 - `POST /products/:id/extra-groups` acepta `minSelections` / `maxSelections` (opcionales; ausentes = sin cambio; null = volver a las del grupo; mínimo ≤ máximo).
 - `GET /products/:id/extra-groups` devuelve por grupo las reglas **efectivas**: `minSelections`, `maxSelections`, `isRequired = minSelections > 0` y `allowRepeat`.
 - Las cantidades viajan como siempre en `extras: [{ extraId, qty }]` (`order_item_extras.qty`).
+
+## Unidades gratis por producto y cobro por unidad (2026-12-02)
+
+- `POST /products/:id/extra-groups` acepta `includedQty` (0–50, ausente = sin cambio): en cada unidad del producto, las primeras N unidades del grupo no se cobran (si los precios difieren, las más baratas); desde la N+1 se cobra el precio de cada opción. `GET /products/:id/extra-groups` y `GET /extra-groups/:id/products` devuelven `includedQty`. Migración `0108_add_extras_included_qty`.
+- Los extras se eligen **por unidad del producto**: `order_item_extras.qty` son las unidades de esa opción en UNA unidad; `total_price` es lo cobrado en la línea (descuenta gratis × cantidad). Cálculo único en `services/shared/extras-pricing.service.ts` (crear pedido mozo/POS/tienda y agregar ítem).
+- POS y mozo validan en el servidor el mínimo/máximo de cada grupo del producto (`"Helado 3": elige al menos 3 unidad(es) de "Sabor" (llevas 2)`). La tienda pública no valida (compatibilidad).
+- Cambiar la cantidad de una línea escala su total por unidad (antes se perdían extras y envase); mover/dividir conserva los sabores por unidad y reparte el importe; la descarga de insumos de extras multiplica por la cantidad.

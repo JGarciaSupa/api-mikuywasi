@@ -167,23 +167,20 @@ async function moveItems(
       }
       await db.delete(orderItems).where(eq(orderItems.id, item.id));
     } else {
-      // Clona extras prorrateados al ítem nuevo y reduce el ítem origen.
+      // Los extras son POR UNIDAD del producto: cada parte conserva los mismos sabores por unidad
+      // (2 Fresa + 1 Vainilla por helado) y el importe cobrado se reparte en proporción.
       for (const ex of extras) {
-        const movedExQty = Math.max(1, Math.round(ex.qty * ratio));
-        const movedExTotal = round(toNum(ex.unitPrice) * movedExQty);
+        const movedExTotal = round(toNum(ex.totalPrice) * ratio);
         await db.insert(orderItemExtras).values({
           orderItemId: newItem.id,
           extraId: ex.extraId,
-          qty: movedExQty,
+          qty: ex.qty,
           unitPrice: ex.unitPrice,
           totalPrice: String(movedExTotal),
         });
-        const remExQty = ex.qty - movedExQty;
-        if (remExQty > 0) {
-          await db.update(orderItemExtras).set({ qty: remExQty, totalPrice: String(round(toNum(ex.unitPrice) * remExQty)) }).where(eq(orderItemExtras.id, ex.id));
-        } else {
-          await db.delete(orderItemExtras).where(eq(orderItemExtras.id, ex.id));
-        }
+        await db.update(orderItemExtras)
+          .set({ totalPrice: String(round(toNum(ex.totalPrice) - movedExTotal)) })
+          .where(eq(orderItemExtras.id, ex.id));
       }
       const remQty = item.quantity - moveQty;
       await db.update(orderItems).set({

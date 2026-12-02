@@ -44,6 +44,8 @@ export const assignGroupToProductSchema = z.object({
   // Mínimo y máximo a elegir de este grupo en este producto (null = los del grupo; ausente = sin cambio)
   minSelections: z.number().int().min(0, 'El mínimo no puede ser negativo').max(50).optional().nullable(),
   maxSelections: z.number().int().min(1, 'El máximo debe ser al menos 1').max(50).optional().nullable(),
+  // Unidades gratis por unidad del producto (ausente = sin cambio)
+  includedQty: z.number().int().min(0, 'Las unidades gratis no pueden ser negativas').max(50).optional(),
 }).refine((v) => v.minSelections == null || v.maxSelections == null || v.minSelections <= v.maxSelections, {
   message: 'El mínimo no puede ser mayor que el máximo',
 });

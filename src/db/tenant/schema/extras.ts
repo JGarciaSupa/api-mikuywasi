@@ -38,6 +38,9 @@ export const productExtraGroupAssignments = pgTable('product_extra_group_assignm
   // "Helado 1 bola" (1..1), "2 bolas" (2..2) y "3 bolas" (3..3) sin duplicar grupos ni opciones.
   minSelections: integer('min_selections'),
   maxSelections: integer('max_selections'),
+  // Unidades incluidas (gratis) por cada unidad del producto: las primeras N no se cobran y desde
+  // la N+1 se cobra el precio de cada opción (ej. PicaHelado: 7 bolas incluidas, luego +S/ 3).
+  includedQty: integer('included_qty').default(0).notNull(),
 }, (table) => ({
   productGroupUnique: uniqueIndex('pega_product_group_unique_idx').on(table.productId, table.groupId),
   productIdx: index('pega_product_idx').on(table.productId),

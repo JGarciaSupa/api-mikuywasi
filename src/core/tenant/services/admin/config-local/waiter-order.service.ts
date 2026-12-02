@@ -1,3 +1,4 @@
+import { priceOrderItemExtras } from '../../shared/extras-pricing.service';
 import { eq, and, sql, inArray, isNull } from 'drizzle-orm';
 import {
   orders,
@@ -11,7 +12,6 @@ import {
   branchRecipeAreas,
   items,
   orderItemExtras,
-  productExtras,
   reasons,
   ordersItemsDeleted,
   branches,
@@ -266,14 +266,9 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
       const alternativesExtra = (input.selectedAlternatives ?? [])
         .reduce((s: number, a: any) => s + toNum(a.extraPrice) * input.quantity!, 0);
 
-      // Extras seleccionados (adicionales con costo — ej. "Coca-Cola 500ml")
-      const extrasData = input.extras?.length
-        ? await db.select().from(productExtras).where(inArray(productExtras.id, input.extras.map((e) => e.extraId)))
-        : [];
-      const extrasTotal = (input.extras ?? []).reduce((s, sel) => {
-        const extra = extrasData.find((e) => e.id === sel.extraId);
-        return extra ? s + toNum(extra.price) * sel.qty : s;
-      }, 0);
+      // Extras por unidad del producto, con unidades gratis y reglas del producto (ver extras-pricing)
+      const pricedExtras = await priceOrderItemExtras(db, product, input.quantity!, input.extras ?? [], { validate: true });
+      const extrasTotal = pricedExtras.total;
 
       // Mismo criterio de precio e impuestos que createOrder: precio del canal de
       // venta del pedido (no el precio base del producto) y taxSnapshot congelado.
@@ -305,22 +300,8 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
         })
         .returning();
 
-      if (input.extras?.length) {
-        const extraRows = input.extras
-          .map((sel) => {
-            const extra = extrasData.find((e) => e.id === sel.extraId);
-            if (!extra) return null;
-            const unitPriceExtra = toNum(extra.price);
-            return {
-              orderItemId: newItem.id,
-              extraId: sel.extraId,
-              qty: sel.qty,
-              unitPrice: String(unitPriceExtra),
-              totalPrice: String(roundMoney(unitPriceExtra * sel.qty)),
-            };
-          })
-          .filter((r): r is NonNullable<typeof r> => r !== null);
-        if (extraRows.length) await db.insert(orderItemExtras).values(extraRows);
+      if (pricedExtras.rows.length) {
+        await db.insert(orderItemExtras).values(pricedExtras.rows.map((r) => ({ ...r, orderItemId: newItem.id })));
       }
 
       await adjustProductStock(db, product.id, -input.quantity!);
@@ -438,8 +419,10 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
         if (product) assertStockAvailable(product, delta);
       }
 
-      const unitPrice = toNum(oi.unitPrice);
-      const newTotalPrice = roundMoney(unitPrice * input.quantity);
+      // El total de la línea incluye extras, alternativas y envase por unidad: se escala por unidad
+      // (antes usaba solo el precio base y se perdían los extras al cambiar la cantidad)
+      const perUnitTotal = prevQty > 0 ? toNum(oi.totalPrice) / prevQty : toNum(oi.unitPrice);
+      const newTotalPrice = roundMoney(perUnitTotal * input.quantity);
       const newTaxSnapshot = rescaleTaxSnapshot(
         oi.taxSnapshot as TaxSnapshotEntry[] | null,
         newTotalPrice,
@@ -456,6 +439,12 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
         .where(eq(orderItems.id, input.orderItemId))
         .returning();
 
+      // Los extras son por unidad: su importe cobrado se escala con la cantidad
+      if (prevQty > 0 && delta !== 0) {
+        await db.update(orderItemExtras)
+          .set({ totalPrice: sql`ROUND(${orderItemExtras.totalPrice} * ${input.quantity}::numeric / ${prevQty}, 2)` })
+          .where(eq(orderItemExtras.orderItemId, input.orderItemId));
+      }
       if (oi.productId && delta !== 0) await adjustProductStock(db, oi.productId, -delta);
       await recalcOrderTotals(db, orderId);
 
