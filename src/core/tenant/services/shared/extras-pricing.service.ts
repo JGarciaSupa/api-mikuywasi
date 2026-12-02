@@ -13,6 +13,14 @@ import { getTenantDb } from '../../../../utils/tenant-context';
  *   reglas que muestra el POS). La tienda pública no valida, para no romper pedidos ya integrados.
  */
 
+/** Selección de extras que no cumple el mínimo/máximo del producto (el controller responde 422) */
+export class ExtrasRuleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ExtrasRuleError';
+  }
+}
+
 export interface ExtraSelection {
   extraId: number;
   qty: number;
@@ -95,10 +103,10 @@ export async function priceOrderItemExtras(
       const count = g.allowRepeat ? sels.reduce((acc, s) => acc + s.qty, 0) : sels.length;
       const unit = g.allowRepeat ? 'unidad(es)' : 'opción(es)';
       if (count < min) {
-        throw new Error(`"${product.name}": elige al menos ${min} ${unit} de "${g.name}" (llevas ${count})`);
+        throw new ExtrasRuleError(`"${product.name}": elige al menos ${min} ${unit} de "${g.name}" (llevas ${count})`);
       }
       if (max != null && count > max) {
-        throw new Error(`"${product.name}": máximo ${max} ${unit} de "${g.name}" (llevas ${count})`);
+        throw new ExtrasRuleError(`"${product.name}": máximo ${max} ${unit} de "${g.name}" (llevas ${count})`);
       }
     }
   }

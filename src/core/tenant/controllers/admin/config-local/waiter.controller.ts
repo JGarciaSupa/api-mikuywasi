@@ -1,3 +1,4 @@
+import { ExtrasRuleError } from '../../../services/shared/extras-pricing.service';
 import type { Context } from 'hono';
 import { manualOrderStatusError, manualPaymentStatusError } from '../../../services/admin/documents/order-status-rules.service';
 import { safeMessage } from '@/utils/errors';
@@ -112,7 +113,7 @@ export const createWaiterOrderController = async (c: Context) => {
     const msg = error?.message || 'Error al procesar el pedido';
     const status = error instanceof cashService.ForeignBranchSessionError || error instanceof cashService.CashSessionChoiceRequiredError
       ? 409
-      : msg.includes('Stock insuficiente') || msg.includes('no tiene receta activa') ? 422 : 500;
+      : msg.includes('Stock insuficiente') || msg.includes('no tiene receta activa') || error instanceof ExtrasRuleError ? 422 : 500;
     return c.json(
       {
         success: false,
@@ -183,7 +184,7 @@ export const editOrderItemController = async (c: Context) => {
     return c.json({ success: true, data: result });
   } catch (error: any) {
     const status = error.message?.includes('no encontrado') ? 404
-      : error.message?.includes('No se puede') ? 422
+      : error.message?.includes('No se puede') || error instanceof ExtrasRuleError ? 422
         : 500;
     return c.json({ success: false, message: safeMessage(error, 'Error al editar el pedido') }, status as any);
   }
