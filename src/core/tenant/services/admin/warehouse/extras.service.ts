@@ -147,6 +147,7 @@ export async function createExtra(data: {
   itemQty?: number;
   recipeId?: number | null;
   sortOrder?: number;
+  countsAsIncluded?: boolean;
 }) {
   const db = getTenantDb();
 
@@ -166,6 +167,7 @@ export async function createExtra(data: {
     itemQty: String(data.itemQty ?? 1),
     recipeId: data.recipeId ?? null,
     sortOrder: data.sortOrder ?? 0,
+    countsAsIncluded: data.countsAsIncluded ?? true,
   }).returning();
   return row;
 }
@@ -179,6 +181,7 @@ export async function updateExtra(id: number, data: Partial<{
   recipeId: number | null;
   sortOrder: number;
   isActive: boolean;
+  countsAsIncluded: boolean;
 }>) {
   const db = getTenantDb();
   const payload: Record<string, unknown> = { ...data };

@@ -30,6 +30,8 @@ export const createExtraSchema = z.object({
   itemQty: z.coerce.number().min(0, 'La cantidad no puede ser negativa').optional(),
   recipeId: z.coerce.number().int().positive().optional().nullable(),
   sortOrder: z.coerce.number().int().min(0, 'El orden no puede ser negativo').optional(),
+  // Entra en las unidades gratis del producto (por defecto sí)
+  countsAsIncluded: z.boolean().optional(),
 });
 
 export const updateExtraSchema = createExtraSchema.partial().extend({

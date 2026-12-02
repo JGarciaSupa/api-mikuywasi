@@ -8,7 +8,8 @@ import { getTenantDb } from '../../../../utils/tenant-context';
  * - Los extras se eligen POR UNIDAD del producto (`qty` = unidades de esa opción en un helado) y
  *   se cobran por cada unidad pedida: 2 PicaHelado con 3 sabores de S/ 3 = 2 × 9.
  * - "Gratis N" (`product_extra_group_assignments.included_qty`): en cada unidad del producto, las
- *   primeras N unidades del grupo no se cobran (si los precios difieren, las más baratas).
+ *   primeras N unidades del grupo no se cobran (si los precios difieren, las más baratas). Solo
+ *   cuentan las opciones con `counts_as_included` (ej. solo la Vainilla es gratis; el resto se cobra).
  * - Con `validate`, exige el mínimo/máximo efectivo de cada grupo asignado al producto (mismas
  *   reglas que muestra el POS). La tienda pública no valida, para no romper pedidos ya integrados.
  */
@@ -74,7 +75,9 @@ export async function priceOrderItemExtras(
   for (const [groupId, sels] of byGroup) {
     let free = Math.max(0, assignmentByGroup.get(groupId)?.includedQty ?? 0);
     if (!free) continue;
-    const cheapestFirst = [...sels].sort((a, b) => Number(extraMap.get(a.extraId)!.price) - Number(extraMap.get(b.extraId)!.price));
+    // Solo las opciones marcadas "Entra en lo gratis" consumen las unidades gratis
+    const eligible = sels.filter((x) => extraMap.get(x.extraId)!.countsAsIncluded !== false);
+    const cheapestFirst = [...eligible].sort((a, b) => Number(extraMap.get(a.extraId)!.price) - Number(extraMap.get(b.extraId)!.price));
     for (const s of cheapestFirst) {
       if (!free) break;
       const take = Math.min(free, chargedUnits.get(s.extraId) ?? 0);
