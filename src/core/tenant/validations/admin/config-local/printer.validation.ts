@@ -12,6 +12,16 @@ export const createPrinterSchema = z.object({
   cutPaper: z.boolean().optional().default(true),
   openDrawer: z.boolean().optional().default(false),
   isActive: z.boolean().optional().default(true),
+  // Diseño de la comanda (opcional; ausente = sin cambio)
+  ticketLayout: z.object({
+    headerPosition: z.enum(['top', 'bottom']).optional(),
+    topMarginLines: z.number().int().min(0).max(6).optional(),
+    showWaiter: z.boolean().optional(),
+    showChannel: z.boolean().optional(),
+    showTime: z.boolean().optional(),
+    itemSize: z.enum(['large', 'normal']).optional(),
+    extrasLayout: z.enum(['vertical', 'inline']).optional(),
+  }).strict().optional(),
 });
 
 export const updatePrinterSchema = createPrinterSchema.partial();

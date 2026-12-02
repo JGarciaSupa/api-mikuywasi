@@ -389,6 +389,21 @@ export const productSalesChannelPricesRelations = relations(productSalesChannelP
 // 🖨️ GESTIÓN DE IMPRESORAS Y HARDWARE
 // ==========================================
 
+/** Diseño de comanda por impresora. Campos ausentes = comportamiento de siempre. */
+export interface PrinterTicketLayout {
+	/** Encabezado (área, ORDEN, MESA): arriba (por defecto) o abajo, para rieles que tapan la parte superior */
+	headerPosition?: 'top' | 'bottom';
+	/** Líneas en blanco al inicio (margen para el riel), 0–6 */
+	topMarginLines?: number;
+	showWaiter?: boolean;
+	showChannel?: boolean;
+	showTime?: boolean;
+	/** Tamaño de los productos: grande (por defecto) o normal */
+	itemSize?: 'large' | 'normal';
+	/** Extras: un sabor por línea (por defecto) o todos en una línea */
+	extrasLayout?: 'vertical' | 'inline';
+}
+
 export const printers = pgTable('printers', {
 	id: serial('id').primaryKey(),
 	branchId: integer('branch_id').notNull().references(() => branches.id, { onDelete: 'cascade' }),
@@ -399,6 +414,8 @@ export const printers = pgTable('printers', {
 	enableBeep: boolean('enable_beep').default(false).notNull(),
 	cutPaper: boolean('cut_paper').default(true).notNull(),
 	openDrawer: boolean('open_drawer').default(false).notNull(),
+	// Diseño de la comanda en esta impresora ({} = el de siempre). Ver PrinterTicketLayout.
+	ticketLayout: jsonb('ticket_layout').$type<PrinterTicketLayout>().default({}).notNull(),
 	isActive: boolean('is_active').default(true).notNull(),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
