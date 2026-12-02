@@ -74,6 +74,9 @@ export const productExtras = pgTable('product_extras', {
   itemId: integer('item_id').references(() => items.id),         // cuando sourceType = 'item'
   itemQty: decimal('item_qty', { precision: 12, scale: 3 }).notNull().default('1'), // cantidad del item por unidad de extra
   recipeId: integer('recipe_id').references(() => recipes.id),  // cuando sourceType = 'recipe'
+  // "Entra en lo gratis": solo estas opciones consumen las unidades gratis del producto
+  // (included_qty). Desmarcada = se cobra siempre (ej. solo la Vainilla es gratis en el PicaHelado).
+  countsAsIncluded: boolean('counts_as_included').default(true).notNull(),
   isActive: boolean('is_active').default(true).notNull(),
   sortOrder: integer('sort_order').default(0).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
