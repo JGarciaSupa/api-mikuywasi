@@ -30,6 +30,7 @@ export interface ExtraSelection {
 export interface PricedExtra {
   extraId: number;
   qty: number;          // por unidad del producto
+  freeQty: number;      // de esas, cuántas entraron gratis (por unidad del producto)
   unitPrice: string;    // precio de catálogo de la opción
   totalPrice: string;   // lo cobrado en la línea (descuenta las gratis, × cantidad del producto)
 }
@@ -119,6 +120,7 @@ export async function priceOrderItemExtras(
     return {
       extraId: s.extraId,
       qty: s.qty,
+      freeQty: s.qty - (chargedUnits.get(s.extraId) ?? 0),
       unitPrice: price.toFixed(2),
       totalPrice: round2(price * (chargedUnits.get(s.extraId) ?? 0) * quantity).toFixed(2),
     };

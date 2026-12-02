@@ -344,6 +344,7 @@ export const getOrderById = async (id: string) => {
         extraId: orderItemExtras.extraId,
         extraName: productExtras.name,
         qty: orderItemExtras.qty,
+        freeQty: orderItemExtras.freeQty,
         unitPrice: orderItemExtras.unitPrice,
         totalPrice: orderItemExtras.totalPrice,
       })
