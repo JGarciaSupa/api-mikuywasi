@@ -175,6 +175,7 @@ async function moveItems(
           orderItemId: newItem.id,
           extraId: ex.extraId,
           qty: ex.qty,
+          freeQty: ex.freeQty,
           unitPrice: ex.unitPrice,
           totalPrice: String(movedExTotal),
         });

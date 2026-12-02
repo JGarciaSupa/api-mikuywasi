@@ -1451,6 +1451,7 @@ async function loadOrderItemExtrasDesc(itemIds: number[]): Promise<Map<number, s
       extraName: productExtras.name,
       groupName: productExtraGroups.name,
       qty: orderItemExtras.qty,
+      freeQty: orderItemExtras.freeQty,
     })
       .from(orderItemExtras)
       .leftJoin(productExtras, eq(orderItemExtras.extraId, productExtras.id))
@@ -1468,7 +1469,8 @@ async function loadOrderItemExtrasDesc(itemIds: number[]): Promise<Map<number, s
     const groups = groupsByItem.get(row.orderItemId) ?? new Map<string, string[]>();
     const key = row.groupName?.trim() ?? '';
     const names = groups.get(key) ?? [];
-    names.push(`${row.qty > 1 ? row.qty + 'x ' : ''}${row.extraName}`);
+    // Solo texto: "(7 gratis)" no cambia importes ni lo que va a SUNAT
+    names.push(`${row.qty > 1 ? row.qty + 'x ' : ''}${row.extraName}${row.freeQty > 0 ? ` (${row.freeQty} gratis)` : ''}`);
     groups.set(key, names);
     groupsByItem.set(row.orderItemId, groups);
   }

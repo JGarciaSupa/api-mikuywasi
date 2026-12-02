@@ -671,6 +671,7 @@ export const createOrder = async (
               orderItemId: orderItem.id,
               extraId: extra.extraId,
               qty: extra.qty,
+              freeQty: extra.freeQty ?? 0,
               unitPrice: extra.unitPrice,
               totalPrice: extra.totalPrice,
             }));

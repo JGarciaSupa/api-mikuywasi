@@ -88,6 +88,8 @@ export const orderItemExtras = pgTable('order_item_extras', {
   orderItemId: integer('order_item_id').notNull().references(() => orderItems.id, { onDelete: 'cascade' }),
   extraId: integer('extra_id').notNull().references(() => productExtras.id),
   qty: integer('qty').notNull().default(1),
+  // De esas unidades (por unidad del producto), cuántas entraron gratis ("Gratis N" del producto)
+  freeQty: integer('free_qty').notNull().default(0),
   unitPrice: decimal('unit_price', { precision: 10, scale: 2 }).notNull(),
   totalPrice: decimal('total_price', { precision: 10, scale: 2 }).notNull(),
 }, (table) => ({
