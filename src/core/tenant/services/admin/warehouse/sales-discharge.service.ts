@@ -21,6 +21,7 @@ import { toNum, roundMoney, roundQty } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
 import { applyStockExit, applyStockEntry } from './shared/stock-movement.service';
 import { fetchItemWithUnits } from './shared/item-select';
+import { toLedgerQty } from './shared/units';
 import type { AuditActor } from './types';
 
 async function getDischargeWithLines(id: number) {
@@ -116,9 +117,7 @@ export async function buildDischargeFromOrder(orderId: string) {
       if (!item?.recipeDischarge) continue;
 
       const recipeQty = roundQty((toNum(rl.qty) / servings) * orderQty / yieldFactor);
-      const factor = toNum(item.conversionFactor);
-      const needsConversion = factor > 0 && item.costUnitId && item.ledgerUnitId !== item.costUnitId;
-      const stockQty = needsConversion ? recipeQty / factor : recipeQty;
+      const stockQty = toLedgerQty(item, recipeQty, rl.unit);
       const avgPrice = toNum(item.avgPrice);
 
       calculated.push({
@@ -205,10 +204,7 @@ export async function processSalesDischarge(id: number, actor?: AuditActor) {
       }
 
       const lineItem = await fetchItemWithUnits(db, line.itemId);
-      const factor = toNum(lineItem?.conversionFactor);
-      const needsConversion = factor > 0 && lineItem?.costUnitId && lineItem?.ledgerUnitId !== lineItem?.costUnitId
-        && line.unit !== lineItem?.ledgerUnit;
-      const stockQty = needsConversion ? recipeQty / factor : recipeQty;
+      const stockQty = toLedgerQty(lineItem, recipeQty, line.unit);
 
       await applyStockExit(
         {
@@ -219,6 +215,7 @@ export async function processSalesDischarge(id: number, actor?: AuditActor) {
           unitPrice: toNum(line.avgPrice),
           documentType: 'descarga_venta',
           documentNumber: docNumber,
+          sourceType: 'order', sourceId: doc.orderId,
           originDest: `Pedido ${doc.orderId}`,
         },
         tx
@@ -264,11 +261,8 @@ const dischargeDocNumbers = (orderId: string) => [`DV-${orderId}`, `DV-ADJ-${ord
 /** Cantidad en unidad de kardex de una línea de descarga (misma regla que processSalesDischarge) */
 async function lineStockQty(db: TenantDb, itemId: number, recipeQty: number, unit: string) {
   const item = await fetchItemWithUnits(db, itemId);
-  const factor = toNum(item?.conversionFactor);
-  const needsConversion = factor > 0 && item?.costUnitId && item?.ledgerUnitId !== item?.costUnitId
-    && unit !== item?.ledgerUnit;
   return {
-    qty: roundQty(needsConversion ? recipeQty / factor : recipeQty),
+    qty: roundQty(toLedgerQty(item, recipeQty, unit)),
     name: item?.shortDescription ?? `insumo #${itemId}`,
   };
 }
@@ -370,6 +364,8 @@ export async function syncOrderDischarge(
             unitPrice: want?.unitPrice,
             documentType: 'descarga_venta',
             documentNumber: `DV-${orderId}`,
+            sourceType: 'order',
+            sourceId: orderId,
             originDest: `Pedido ${orderId}`,
             allowNegative: true,
           },
@@ -389,6 +385,8 @@ export async function syncOrderDischarge(
             unitPrice,
             documentType: 'reverso_descarga',
             documentNumber: `${opts.empty ? 'DV-VOID' : 'DV-ADJ'}-${orderId}`,
+            sourceType: 'order',
+            sourceId: orderId,
             originDest: opts.empty ? `Cancelación pedido ${orderId}` : `Pedido ${orderId} — ajuste por edición`,
           },
           tx

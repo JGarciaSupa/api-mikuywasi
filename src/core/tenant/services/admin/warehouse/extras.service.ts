@@ -17,6 +17,7 @@ import { getTenantDb, type TenantDb } from '../../../../../utils/tenant-context'
 import { InUseError } from '@/utils/errors';
 import { toNum, roundQty, roundMoney } from './shared/numbers';
 import { fetchItemWithUnits } from './shared/item-select';
+import { toLedgerQty } from './shared/units';
 
 // ─── Grupos ─────────────────────────────────────────────────────────────────
 
@@ -625,9 +626,7 @@ export async function buildExtrasDischargeLines(
         const item = await fetchItemWithUnits(db, rl.itemId);
         if (!item?.recipeDischarge) continue;
         const recipeQty = roundQty(toNum(rl.qty) * selQty);
-        const factor2 = toNum(item.conversionFactor);
-        const needsConversion = factor2 > 0 && item.costUnitId && item.ledgerUnitId !== item.costUnitId;
-        const stockQty = needsConversion ? recipeQty / factor2 : recipeQty;
+        const stockQty = toLedgerQty(item, recipeQty, rl.unit);
         const avgPrice = toNum(item.avgPrice);
         lines.push({
           itemId: rl.itemId,

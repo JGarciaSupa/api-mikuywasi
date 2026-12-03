@@ -29,7 +29,22 @@ export interface MovementContext {
   originDest: string;
   /** Solo descarga por venta: la venta ya ocurrió, así que se descuenta aunque el área quede en negativo */
   allowNegative?: boolean;
+  /** Documento de origen (kardex con origen; permite anular con movimiento inverso) */
+  sourceType?: string;
+  sourceId?: string | number;
+  /** Anulación de una compra: sus lotes se cierran aparte, no se consumen por FIFO */
+  skipBatches?: boolean;
+  /** Anulación de un ingreso: la salida deshace su efecto en el costo promedio */
+  revertEntry?: boolean;
 }
+
+/** Movimientos internos: mueven stock entre áreas al costo vigente, no cambian el costo del insumo */
+const INTERNAL_MOVEMENTS = new Set(['transferencia', 'requerimiento']);
+
+const sourceCols = (ctx: MovementContext) => ({
+  sourceType: ctx.sourceType ?? null,
+  sourceId: ctx.sourceId != null ? String(ctx.sourceId) : null,
+});
 
 async function getArea(db: TenantDb, areaId: number) {
   const [area] = await db.select().from(storageAreas).where(eq(storageAreas.id, areaId));
@@ -147,15 +162,9 @@ export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
       exitValue: '0',
       currentStock: String(ledgerStock),
       avgPrice: String(newGlobalAvg),
+      ...sourceCols(ctx),
     });
 
-    await db
-      .update(items)
-      .set({
-        avgPrice: String(newGlobalAvg),
-        updatedAt: new Date(),
-      })
-      .where(eq(items.id, ctx.itemId));
   } else {
     const [lastArea] = await db
       .select()
@@ -183,7 +192,17 @@ export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
       exitValue: '0',
       currentStock: String(ledgerStock),
       avgPrice: String(newAreaAvg),
+      ...sourceCols(ctx),
     });
+  }
+
+  // Costo promedio del insumo (el que usan recetas y descargas): toda compra o ingreso externo lo
+  // actualiza, sea el área central o no (antes solo el central y las compras a cocina no contaban)
+  if (!INTERNAL_MOVEMENTS.has(ctx.documentType)) {
+    await db
+      .update(items)
+      .set({ avgPrice: String(newGlobalAvg), updatedAt: new Date() })
+      .where(eq(items.id, ctx.itemId));
   }
 
   const [snapBefore] = await db
@@ -264,6 +283,7 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
       exitValue: String(exitValue),
       currentStock: String(ledgerStock),
       avgPrice: String(globalAvg),
+      ...sourceCols(ctx),
     });
   } else {
     const [lastArea] = await db
@@ -277,7 +297,6 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
     const ledgerStock = roundQty(ctx.allowNegative ? prevLedgerStock - qty : Math.max(0, prevLedgerStock - qty));
     const areaAvg = toNum(lastArea?.avgPrice) || globalAvg;
 
-    // area_ledger no tiene exit_price; el costo de salida va en exit_value
     await db.insert(areaLedger).values({
       branchId: ctx.branchId,
       itemId: ctx.itemId,
@@ -289,16 +308,27 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
       exitQty: String(qty),
       entryPrice: '0',
       entryValue: '0',
+      exitPrice: String(unitPrice),
       exitValue: String(exitValue),
       currentStock: String(ledgerStock),
       avgPrice: String(areaAvg),
+      ...sourceCols(ctx),
     });
   }
 
   await upsertStockSnapshot(db, ctx.branchId, ctx.itemId, ctx.areaId, -qty, toNum(snap?.avgPrice) || globalAvg);
 
+  // Anular un ingreso deshace su efecto en el costo promedio del insumo
+  if (ctx.revertEntry) {
+    const globalAfter = await getGlobalStock(db, ctx.itemId);
+    if (globalAfter > 0) {
+      const reverted = roundMoney(Math.max(0, ((globalAfter + qty) * globalAvg - qty * unitPrice) / globalAfter));
+      await db.update(items).set({ avgPrice: String(reverted), updatedAt: new Date() }).where(eq(items.id, ctx.itemId));
+    }
+  }
+
   // FIFO en lotes si el artículo es perecible
-  if (item.expiryDays > 0) {
+  if (item.expiryDays > 0 && !ctx.skipBatches) {
     await consumeBatchesFifo(db, ctx.itemId, ctx.areaId, qty);
   }
 

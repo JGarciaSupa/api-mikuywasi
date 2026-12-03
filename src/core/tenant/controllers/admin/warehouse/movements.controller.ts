@@ -359,3 +359,13 @@ export const closeAdjustment = async (c: Context) => {
     return jsonError(c, e, 'Error al cerrar ajuste');
   }
 };
+
+export const voidAdjustment = async (c: Context) => {
+  try {
+    const id = parseInt(c.req.param('id') || '0', 10);
+    const data = await adjustments.voidInventoryAdjustment(id, getAuditActor(c));
+    return c.json({ success: true, message: 'Ajuste anulado', data });
+  } catch (e) {
+    return jsonError(c, e, 'Error al anular ajuste');
+  }
+};

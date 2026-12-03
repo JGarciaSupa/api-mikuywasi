@@ -3,6 +3,7 @@ import { stockExits, stockExitLines, items } from '../../../../../db/tenant/sche
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { toNum } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
+import { reverseSourceMovements } from './shared/stock-reversal.service';
 import { applyStockExit } from './shared/stock-movement.service';
 import type { AuditActor } from './types';
 
@@ -76,13 +77,20 @@ export async function voidStockExit(id: number, actor?: AuditActor) {
   const doc = await getExitWithLines(id);
   if (!doc) throw new Error('Salida no encontrada');
   if (doc.status === 'voided') throw new Error('La salida ya está anulada');
-  if (doc.status === 'processed') throw new Error('No se puede anular una salida ya procesada');
-
-  const [voided] = await db
-    .update(stockExits)
-    .set({ status: 'voided' })
-    .where(eq(stockExits.id, id))
-    .returning();
+  // Procesado: se anula con movimiento inverso en el kardex (antes no se podía)
+  const [voided] = await db.transaction(async (tx) => {
+    if (doc.status === 'processed') {
+      await reverseSourceMovements(tx, {
+        sourceType: 'exit',
+        sourceId: id,
+        legacy: { documentType: 'salida', documentNumber: `SX-${id}`, processedAt: doc.processedAt ?? null },
+        voidDocumentType: 'anulacion_salida',
+        voidDocumentNumber: `ANUL-SX-${id}`,
+        originDest: `Anulación salida SX-${id}`,
+      });
+    }
+    return tx.update(stockExits).set({ status: 'voided' }).where(eq(stockExits.id, id)).returning();
+  });
 
   await writeAuditLog({
     tableName: 'stock_exits',
@@ -124,6 +132,7 @@ export async function processStockExit(id: number, actor?: AuditActor) {
           unitPrice: toNum(line.costValue) / (qty || 1) || toNum(item?.avgPrice),
           documentType: 'salida',
           documentNumber: docNumber,
+          sourceType: 'exit', sourceId: id,
           originDest: doc.concept ?? doc.exitType,
         },
         tx

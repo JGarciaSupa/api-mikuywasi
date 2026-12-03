@@ -10,6 +10,7 @@ import {
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { toNum } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
+import { reverseSourceMovements } from './shared/stock-reversal.service';
 import type { AuditActor } from './types';
 import { applyStockEntry, applyStockExit } from './shared/stock-movement.service';
 
@@ -105,13 +106,20 @@ export async function voidRequisition(id: number, actor?: AuditActor) {
   const req = await getRequisitionWithLines(id);
   if (!req) throw new Error('Requerimiento no encontrado');
   if (req.status === 'voided') throw new Error('El requerimiento ya está anulado');
-  if (req.status === 'processed') throw new Error('No se puede anular un requerimiento ya procesado');
-
-  const [voided] = await db
-    .update(requisitions)
-    .set({ status: 'voided' })
-    .where(eq(requisitions.id, id))
-    .returning();
+  // Procesado: se anula con movimiento inverso en el kardex (antes no se podía)
+  const [voided] = await db.transaction(async (tx) => {
+    if (req.status === 'processed') {
+      await reverseSourceMovements(tx, {
+        sourceType: 'requisition',
+        sourceId: id,
+        legacy: { documentType: 'requerimiento', documentNumber: `RQ-${id}`, processedAt: req.processedAt ?? null },
+        voidDocumentType: 'anulacion_requerimiento',
+        voidDocumentNumber: `ANUL-RQ-${id}`,
+        originDest: `Anulación requerimiento RQ-${id}`,
+      });
+    }
+    return tx.update(requisitions).set({ status: 'voided' }).where(eq(requisitions.id, id)).returning();
+  });
 
   await writeAuditLog({
     tableName: 'requisitions',
@@ -178,6 +186,7 @@ export async function processRequisition(id: number, actor?: AuditActor) {
           unitPrice: toNum(item?.avgPrice),
           documentType: 'requerimiento',
           documentNumber: docNumber,
+          sourceType: 'requisition', sourceId: id,
           originDest: `Área ${req.areaId}`,
         },
         tx
@@ -192,6 +201,7 @@ export async function processRequisition(id: number, actor?: AuditActor) {
           unitPrice: toNum(item?.avgPrice),
           documentType: 'requerimiento',
           documentNumber: docNumber,
+          sourceType: 'requisition', sourceId: id,
           originDest: `Almacén central`,
         },
         tx

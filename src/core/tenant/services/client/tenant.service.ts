@@ -1,5 +1,7 @@
 import { priceOrderItemExtras } from '../shared/extras-pricing.service';
 import { brands, banners, socialLinks, categories, products, tables, paymentMethods, orders, orderItems, orderItemExtras, productExtras, recipes, recipeLines, items, branches, branchRecipeAreas, stockSnapshot, storageAreas, productSalesChannelPrices, salesChannels, users } from '../../../../db/tenant/schema';
+import { fetchItemWithUnits } from '../admin/warehouse/shared/item-select';
+import { toLedgerQty } from '../admin/warehouse/shared/units';
 import { eq, and, or, isNull, inArray, isNotNull, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { getImageUrl } from '../../../../utils/r2';
@@ -748,21 +750,8 @@ export const validateOrderStockBeforeCreate = async (orderData: any) => {
       )
       .limit(1);
 
-    // Fallback: si esta sucursal no tiene área configurada, usar configuración de sucursal 1
-    if (!bra?.areaId && branchId !== 1) {
-      const [fallback] = await db
-        .select()
-        .from(branchRecipeAreas)
-        .where(
-          and(
-            eq(branchRecipeAreas.productId, oi.productId),
-            eq(branchRecipeAreas.branchId, 1)
-          )
-        )
-        .limit(1);
-      if (fallback?.areaId) bra = fallback;
-    }
-
+    // Sin área en esta sucursal la descarga no descuenta nada: tampoco se valida (antes se
+    // validaba contra el área de la sucursal 1 y se bloqueaba una venta que no iba a descontar)
     const targetAreaId = bra?.areaId;
     if (!targetAreaId) {
       // Si no hay área configurada, no sabemos de dónde descontar.
@@ -788,13 +777,11 @@ export const validateOrderStockBeforeCreate = async (orderData: any) => {
 
       for (const rl of lines) {
         if (rl.isOptional) continue;
-        const [item] = await db.select().from(items).where(eq(items.id, rl.itemId));
+        const item = await fetchItemWithUnits(db, rl.itemId);
         if (!item?.recipeDischarge) continue;
 
-        let ingredientQty = (toNum(rl.qty) / servings) * orderQty / yieldFactor;
-        if (rl.isCost && toNum(item.conversionFactor) > 0) {
-          ingredientQty = ingredientQty / toNum(item.conversionFactor);
-        }
+        // Misma conversión que la descarga (antes usaba `is_cost`, otro criterio)
+        const ingredientQty = toLedgerQty(item, (toNum(rl.qty) / servings) * orderQty / yieldFactor, rl.unit);
 
         const key = `${rl.itemId}-${targetAreaId}`;
         const existing = requiredByItemAndArea.get(key);
@@ -849,12 +836,9 @@ export const validateOrderStockBeforeCreate = async (orderData: any) => {
 
           for (const rl of lines) {
             if (rl.isOptional) continue;
-            const [item] = await db.select().from(items).where(eq(items.id, rl.itemId));
+            const item = await fetchItemWithUnits(db, rl.itemId);
             if (!item?.recipeDischarge) continue;
-            let qty = toNum(rl.qty) * sel.qty * toNum(oi.quantity || 1);
-            if (rl.isCost && toNum(item.conversionFactor) > 0) {
-              qty = qty / toNum(item.conversionFactor);
-            }
+            const qty = toLedgerQty(item, toNum(rl.qty) * sel.qty * toNum(oi.quantity || 1), rl.unit);
 
             const key = `${rl.itemId}-${targetAreaId}`;
             const existing = requiredByItemAndArea.get(key);
