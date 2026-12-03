@@ -913,6 +913,8 @@ export const triggerStockDischargeForOrder = async (orderId: string): Promise<st
         warnings.push(`${s.productName}: ${s.reason}`);
       }
     }
+    // Insumos que quedaron en negativo: la venta se descontó igual (antes fallaba toda la descarga)
+    warnings.push(...result.warnings);
     return warnings;
   } catch (err: any) {
     const msg = err instanceof Error ? err.message : String(err);

@@ -19,6 +19,8 @@ import * as recipesLedger from '../../../controllers/admin/warehouse/recipes-led
 const routes = new Hono();
 
 routes.use('*', authMiddleware);
+// Lo que mueve stock o cambia documentos exige el mismo permiso que la pantalla del admin
+// (PermissionGuard en App.tsx). Las lecturas y los maestros siguen abiertos: los usan otras pantallas.
 
 // ── Catálogo / Maestros ──────────────────────────────────────────────────────
 routes.get('/categories', catalog.listCategories);
@@ -58,64 +60,64 @@ routes.delete('/items/:itemId/areas/:areaId', catalog.removeItemArea);
 // ── Flujo 1 — Documentos de compra ───────────────────────────────────────────
 routes.get('/purchase-documents', movements.listPurchaseDocuments);
 routes.get('/purchase-documents/:id', movements.getPurchaseDocument);
-routes.post('/purchase-documents', validateCreatePurchaseDocument, movements.createPurchaseDocument);
-routes.put('/purchase-documents/:id', movements.updatePurchaseDocument);
-routes.post('/purchase-documents/:id/process', movements.processPurchaseDocument);
-routes.post('/purchase-documents/:id/void', movements.voidPurchaseDocument);
+routes.post('/purchase-documents', requirePermission('almacen', 'almacen.compras'), validateCreatePurchaseDocument, movements.createPurchaseDocument);
+routes.put('/purchase-documents/:id', requirePermission('almacen', 'almacen.compras'), movements.updatePurchaseDocument);
+routes.post('/purchase-documents/:id/process', requirePermission('almacen', 'almacen.compras'), movements.processPurchaseDocument);
+routes.post('/purchase-documents/:id/void', requirePermission('almacen', 'almacen.compras'), movements.voidPurchaseDocument);
 
 // ── Flujo 2 — Requerimientos ──────────────────────────────────────────────────
 routes.get('/requisitions', movements.listRequisitions);
 routes.get('/requisitions/:id', movements.getRequisition);
-routes.post('/requisitions', validateCreateRequisition, movements.createRequisition);
-routes.post('/requisitions/:id/process', movements.processRequisition);
-routes.post('/requisitions/:id/void', movements.voidRequisition);
+routes.post('/requisitions', requirePermission('almacen', 'almacen.requerimientos'), validateCreateRequisition, movements.createRequisition);
+routes.post('/requisitions/:id/process', requirePermission('almacen', 'almacen.requerimientos'), movements.processRequisition);
+routes.post('/requisitions/:id/void', requirePermission('almacen', 'almacen.requerimientos'), movements.voidRequisition);
 
 // ── Flujo 3 — Transferencias de stock ────────────────────────────────────────
 routes.get('/stock-transfers', movements.listStockTransfers);
 routes.get('/stock-transfers/:id', movements.getStockTransfer);
-routes.post('/stock-transfers', validateCreateStockTransfer, movements.createStockTransfer);
-routes.post('/stock-transfers/:id/process', movements.processStockTransfer);
-routes.post('/stock-transfers/:id/void', movements.voidStockTransfer);
+routes.post('/stock-transfers', requirePermission('almacen', 'almacen.traslados'), validateCreateStockTransfer, movements.createStockTransfer);
+routes.post('/stock-transfers/:id/process', requirePermission('almacen', 'almacen.traslados'), movements.processStockTransfer);
+routes.post('/stock-transfers/:id/void', requirePermission('almacen', 'almacen.traslados'), movements.voidStockTransfer);
 
 // ── Flujo 4 — Salidas de stock ───────────────────────────────────────────────
 routes.get('/stock-exits', movements.listStockExits);
 routes.get('/stock-exits/:id', movements.getStockExit);
-routes.post('/stock-exits', validateCreateStockExit, movements.createStockExit);
-routes.post('/stock-exits/:id/process', movements.processStockExit);
-routes.post('/stock-exits/:id/void', movements.voidStockExit);
+routes.post('/stock-exits', requirePermission('almacen', 'almacen.salidas'), validateCreateStockExit, movements.createStockExit);
+routes.post('/stock-exits/:id/process', requirePermission('almacen', 'almacen.salidas'), movements.processStockExit);
+routes.post('/stock-exits/:id/void', requirePermission('almacen', 'almacen.salidas'), movements.voidStockExit);
 
 // ── Flujo 5 — Porcionamientos ────────────────────────────────────────────────
 routes.get('/portionings', movements.listPortionings);
 routes.get('/portionings/:id', movements.getPortioning);
-routes.post('/portionings', validateCreatePortioning, movements.createPortioning);
-routes.post('/portionings/:id/process', movements.processPortioning);
-routes.post('/portionings/:id/void', movements.voidPortioning);
+routes.post('/portionings', requirePermission('almacen', 'almacen.porcionamientos'), validateCreatePortioning, movements.createPortioning);
+routes.post('/portionings/:id/process', requirePermission('almacen', 'almacen.porcionamientos'), movements.processPortioning);
+routes.post('/portionings/:id/void', requirePermission('almacen', 'almacen.porcionamientos'), movements.voidPortioning);
 
 // ── Flujo 6 — Ajuste de inventarios ─────────────────────────────────────────
 routes.get('/inventory-adjustments', movements.listAdjustments);
 routes.get('/inventory-adjustments/:id', movements.getAdjustment);
-routes.post('/inventory-adjustments/open', validateOpenAdjustment, movements.openAdjustment);
-routes.patch('/inventory-adjustments/:id/lines', validateUpdateAdjustmentLines, movements.updateAdjustmentLines);
-routes.post('/inventory-adjustments/:id/close', movements.closeAdjustment);
+routes.post('/inventory-adjustments/open', requirePermission('almacen', 'almacen.ajustes_inventario'), validateOpenAdjustment, movements.openAdjustment);
+routes.patch('/inventory-adjustments/:id/lines', requirePermission('almacen', 'almacen.ajustes_inventario'), validateUpdateAdjustmentLines, movements.updateAdjustmentLines);
+routes.post('/inventory-adjustments/:id/close', requirePermission('almacen', 'almacen.ajustes_inventario'), movements.closeAdjustment);
 
 // ── Flujo 7 — Recetas ────────────────────────────────────────────────────────
 routes.get('/recipes', recipesLedger.listRecipes);
 routes.get('/recipes/:id', recipesLedger.getRecipe);
 routes.get('/products/:productId/recipe', recipesLedger.getRecipeByProduct);
-routes.post('/recipes', validateCreateRecipe, recipesLedger.createRecipe);
-routes.put('/recipes/:id', recipesLedger.updateRecipe);
-routes.post('/recipes/propagate-areas', recipesLedger.propagateRecipeAreas);
+routes.post('/recipes', requirePermission('almacen', 'almacen.recetas'), validateCreateRecipe, recipesLedger.createRecipe);
+routes.put('/recipes/:id', requirePermission('almacen', 'almacen.recetas'), recipesLedger.updateRecipe);
+routes.post('/recipes/propagate-areas', requirePermission('almacen', 'almacen.recetas'), recipesLedger.propagateRecipeAreas);
 
 // ── Flujo 8 — Descarga de venta ──────────────────────────────────────────────
 routes.get('/sales-discharge', recipesLedger.listSalesDischarges);
 routes.get('/sales-discharge/preview/:orderId', recipesLedger.previewSalesDischarge);
 routes.get('/sales-discharge/:id', recipesLedger.getSalesDischarge);
-routes.post('/sales-discharge', validateCreateSalesDischarge, recipesLedger.createSalesDischarge);
-routes.post('/sales-discharge/:id/process', recipesLedger.processSalesDischarge);
+routes.post('/sales-discharge', requirePermission('almacen', 'almacen.descargas_venta'), validateCreateSalesDischarge, recipesLedger.createSalesDischarge);
+routes.post('/sales-discharge/:id/process', requirePermission('almacen', 'almacen.descargas_venta'), recipesLedger.processSalesDischarge);
 
 // ── Flujo 9 — Lotes ──────────────────────────────────────────────────────────
 routes.get('/batches', recipesLedger.listBatches);
-routes.post('/batches/refresh-statuses', recipesLedger.refreshBatches);
+routes.post('/batches/refresh-statuses', requirePermission('almacen', 'almacen.kardex'), recipesLedger.refreshBatches);
 
 // ── Reportes y Kardex ────────────────────────────────────────────────────────
 routes.get('/kardex/area/:areaId', recipesLedger.getKardex);
@@ -126,6 +128,6 @@ routes.get('/items/:id/movements', recipesLedger.getItemMovements);
 
 // ── Configuración del almacén ────────────────────────────────────────────────
 routes.get('/settings', recipesLedger.listSettings);
-routes.put('/settings/:key', validateUpsertSetting, recipesLedger.upsertSetting);
+routes.put('/settings/:key', requirePermission('almacen', 'almacen.configuracion'), validateUpsertSetting, recipesLedger.upsertSetting);
 
 export default routes;

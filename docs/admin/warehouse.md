@@ -116,7 +116,9 @@ Ver también: [`gastropro360_flujos.md`](../../gastropro360_flujos.md) (flujos e
 | GET | `/batches?expiringOnly=true` | Lotes por vencer |
 | POST | `/batches/refresh-statuses` | Job de estados de vencimiento |
 
-**Descarga automática:** al actualizar un pedido a `completed` (`PATCH /api/admin/orders/:id/status`), el backend intenta crear y procesar la descarga si hay recetas configuradas.
+**Descarga automática (desde 2026-12-03):** se descuenta al **crear** el pedido y se ajusta sola al editarlo (agregar, quitar, cambiar cantidad, anular ítem, mover ítems) y al cancelarlo, con `syncOrderDischarge`. Lo ya descontado se lee del kardex (`DV-<pedido>`, `DV-ADJ-<pedido>`, `DV-VOID-<pedido>`) y solo se mueve la diferencia. Si falta stock, la venta se descuenta igual (el área queda en negativo) y el pedido devuelve el aviso; compras, traslados, salidas y ajustes nunca dejan negativo.
+
+**Permisos:** crear, editar, procesar o anular documentos exige el permiso de su pantalla (`almacen.compras`, `requerimientos`, `traslados`, `salidas`, `porcionamientos`, `ajustes_inventario`, `recetas`, `descargas_venta`, `configuracion`; refrescar lotes: `almacen.kardex`). Las lecturas y los maestros no cambian.
 
 ---
 

@@ -5,12 +5,6 @@ import {
   orderItems,
   orderSplits,
   products,
-  salesDischarge,
-  salesDischargeLines,
-  recipes,
-  recipeLines,
-  branchRecipeAreas,
-  items,
   orderItemExtras,
   reasons,
   ordersItemsDeleted,
@@ -22,9 +16,8 @@ import {
   tables,
 } from '@/db/tenant/schema';
 import { getTenantDb } from '@/utils/tenant-context';
-import { toNum, roundMoney, roundQty } from './../warehouse/shared/numbers';
-import { applyStockExit, applyStockEntry } from './../warehouse/shared/stock-movement.service';
-import { reverseDischargeForOrder } from './../warehouse/sales-discharge.service';
+import { toNum, roundMoney } from './../warehouse/shared/numbers';
+import { reverseDischargeForOrder, syncOrderDischarge } from './../warehouse/sales-discharge.service';
 import { reverseOrderSaleMovement, getActiveSessionForUser } from './../documents/cash.service';
 import { resolveForRegister } from './activation.service';
 import { recalcSplitTotals } from './../documents/order-splits.service';
@@ -113,78 +106,6 @@ function rescaleTaxSnapshot(
   return resolveLineTaxes(grossAmount, quantity, snapshot as TaxConfig[]).taxSnapshot;
 }
 
-// ── Helpers de receta/stock ────────────────────────────────────────────────────
-
-interface IngredientLine {
-  itemId: number;
-  recipeId: number;
-  qty: number;
-  unit: string;
-  avgPrice: number;
-  lineCost: number;
-  productionAreaId: number;
-}
-
-async function calcIngredientsForProduct(
-  db: ReturnType<typeof getTenantDb>,
-  productId: number,
-  quantity: number,
-  branchId: number
-): Promise<IngredientLine[]> {
-  const [recipe] = await db
-    .select()
-    .from(recipes)
-    .where(and(eq(recipes.productId, productId), eq(recipes.isActive, true)))
-    .limit(1);
-
-  if (!recipe) return [];
-
-  // Obtener el área de producción según la sucursal y producto
-  const [bra] = await db
-    .select()
-    .from(branchRecipeAreas)
-    .where(
-      and(
-        eq(branchRecipeAreas.productId, productId),
-        eq(branchRecipeAreas.branchId, branchId)
-      )
-    )
-    .limit(1);
-
-  if (!bra?.areaId) return [];
-
-  const lines = await db.select().from(recipeLines).where(eq(recipeLines.recipeId, recipe.id));
-  const result: IngredientLine[] = [];
-
-  const servings = toNum(recipe.servings) || 1;
-  const yieldFactor = (toNum(recipe.yieldPct) || 100) / 100;
-
-  for (const rl of lines) {
-    if (rl.isOptional) continue;
-    const [item] = await db.select().from(items).where(eq(items.id, rl.itemId));
-    if (!item?.recipeDischarge) continue;
-
-    let qty = (toNum(rl.qty) / servings) * quantity / yieldFactor;
-    if (rl.isCost && toNum(item.conversionFactor) > 0) {
-      qty = qty / toNum(item.conversionFactor);
-    }
-    qty = roundQty(qty);
-    const avgPrice = toNum(item.avgPrice);
-
-    result.push({
-      itemId: rl.itemId,
-      recipeId: recipe.id,
-      qty,
-      unit: rl.unit,
-      avgPrice,
-      lineCost: roundMoney(qty * avgPrice),
-      productionAreaId: bra.areaId,
-    });
-  }
-
-  return result;
-}
-
 export async function recalcOrderTotals(
   db: ReturnType<typeof getTenantDb>,
   orderId: string
@@ -233,6 +154,19 @@ export interface EditOrderItemInput {
   notes?: string;
 }
 
+/**
+ * Ajusta la descarga de insumos al pedido editado (ver syncOrderDischarge). El ítem ya se guardó:
+ * un fallo de almacén no debe deshacer la edición del mozo, solo se registra.
+ */
+async function syncDischargeSafe(orderId: string) {
+  try {
+    const r = await syncOrderDischarge(orderId);
+    if (r.warnings.length) console.warn(`[stock] Pedido ${orderId}: ${r.warnings.join(' · ')}`);
+  } catch (e) {
+    console.error(`[stock] No se pudo ajustar la descarga del pedido ${orderId}`, e);
+  }
+}
+
 export async function editOrderItem(orderId: string, input: EditOrderItemInput) {
   const db = getTenantDb();
 
@@ -245,11 +179,6 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
   if (!addingToReadyOrder) assertEditable(order.status, orderId);
   // Editar ítems retira el descuento del pedido (se vuelve a aplicar sobre el pedido nuevo)
   await clearOrderDiscount(db, orderId);
-
-  const [existingDischarge] = await db
-    .select()
-    .from(salesDischarge)
-    .where(eq(salesDischarge.orderId, orderId));
 
   switch (input.action) {
     case 'add': {
@@ -307,47 +236,7 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
       await adjustProductStock(db, product.id, -input.quantity!);
       await recalcOrderTotals(db, orderId);
 
-      const ingredients = await calcIngredientsForProduct(db, product.id, input.quantity, order.branchId);
-      if (ingredients.length) {
-        const dischargeId = existingDischarge?.id;
-        if (dischargeId && existingDischarge?.status === 'processed') {
-          const newCost = roundMoney(
-            toNum(existingDischarge.totalCost) +
-            ingredients.reduce((s, l) => s + l.lineCost, 0)
-          );
-          await db
-            .insert(salesDischargeLines)
-            .values(
-              ingredients.map((l) => ({
-                dischargeId,
-                itemId: l.itemId,
-                recipeId: l.recipeId,
-                areaId: l.productionAreaId,
-                qty: String(l.qty),
-                unit: l.unit,
-                avgPrice: String(l.avgPrice),
-                lineCost: String(l.lineCost),
-              }))
-            );
-          await db
-            .update(salesDischarge)
-            .set({ totalCost: String(newCost) })
-            .where(eq(salesDischarge.id, dischargeId));
-
-          for (const l of ingredients) {
-            await applyStockExit({
-              branchId: existingDischarge.branchId,
-              itemId: l.itemId,
-              areaId: l.productionAreaId,
-              qty: l.qty,
-              unitPrice: l.avgPrice,
-              documentType: 'descarga_venta',
-              documentNumber: `DV-${orderId}`,
-              originDest: `Pedido ${orderId} — item agregado`,
-            });
-          }
-        }
-      }
+      await syncDischargeSafe(orderId);
 
       if (addingToReadyOrder) await syncOrderPreparation(db, orderId);
 
@@ -359,48 +248,10 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
       const [oi] = await db.select().from(orderItems).where(eq(orderItems.id, input.orderItemId));
       if (!oi || oi.orderId !== orderId) throw new Error('Item no encontrado en el pedido');
 
-      if (
-        oi.productId &&
-        existingDischarge?.status === 'processed'
-      ) {
-        const dischLines = await db
-          .select()
-          .from(salesDischargeLines)
-          .where(
-            and(
-              eq(salesDischargeLines.dischargeId, existingDischarge.id),
-              eq(salesDischargeLines.itemId, oi.productId as any)
-            )
-          );
-
-        const ingredients = await calcIngredientsForProduct(db, oi.productId, oi.quantity, order.branchId);
-        for (const l of ingredients) {
-          await applyStockEntry({
-            branchId: existingDischarge.branchId,
-            itemId: l.itemId,
-            areaId: l.productionAreaId,
-            qty: l.qty,
-            unitPrice: l.avgPrice,
-            documentType: 'reverso_descarga',
-            documentNumber: `DV-VOID-${orderId}`,
-            originDest: `Pedido ${orderId} — item eliminado`,
-          });
-        }
-
-        const itemIds = ingredients.map((l) => l.itemId);
-        if (itemIds.length) {
-          for (const id of itemIds) {
-            const matching = dischLines.filter((dl) => dl.itemId === id);
-            for (const dl of matching) {
-              await db.delete(salesDischargeLines).where(eq(salesDischargeLines.id, dl.id));
-            }
-          }
-        }
-      }
-
       await db.delete(orderItems).where(eq(orderItems.id, input.orderItemId));
       if (oi.productId) await adjustProductStock(db, oi.productId, oi.quantity);
       await recalcOrderTotals(db, orderId);
+      await syncDischargeSafe(orderId);
       return { removed: input.orderItemId };
     }
 
@@ -448,54 +299,7 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
       if (oi.productId && delta !== 0) await adjustProductStock(db, oi.productId, -delta);
       await recalcOrderTotals(db, orderId);
 
-      if (oi.productId && existingDischarge?.status === 'processed' && delta !== 0) {
-        const absDelta = Math.abs(delta);
-        const ingredients = await calcIngredientsForProduct(db, oi.productId, absDelta, order.branchId);
-
-        for (const l of ingredients) {
-          if (delta > 0) {
-            await applyStockExit({
-              branchId: existingDischarge.branchId,
-              itemId: l.itemId,
-              areaId: l.productionAreaId,
-              qty: l.qty,
-              unitPrice: l.avgPrice,
-              documentType: 'descarga_venta',
-              documentNumber: `DV-${orderId}`,
-              originDest: `Pedido ${orderId} — qty+${delta}`,
-            });
-          } else {
-            await applyStockEntry({
-              branchId: existingDischarge.branchId,
-              itemId: l.itemId,
-              areaId: l.productionAreaId,
-              qty: l.qty,
-              unitPrice: l.avgPrice,
-              documentType: 'reverso_descarga',
-              documentNumber: `DV-ADJ-${orderId}`,
-              originDest: `Pedido ${orderId} — qty${delta}`,
-            });
-          }
-        }
-
-        const allLines = await db
-          .select()
-          .from(salesDischargeLines)
-          .where(eq(salesDischargeLines.dischargeId, existingDischarge.id));
-
-        for (const l of ingredients) {
-          const existing = allLines.find((dl) => dl.itemId === l.itemId && dl.recipeId === l.recipeId);
-          if (existing) {
-            const prevQtyLine = toNum(existing.qty);
-            const newQtyLine = roundQty(delta > 0 ? prevQtyLine + l.qty : Math.max(0, prevQtyLine - l.qty));
-            const newCostLine = roundMoney(newQtyLine * toNum(existing.avgPrice));
-            await db
-              .update(salesDischargeLines)
-              .set({ qty: String(newQtyLine), lineCost: String(newCostLine) })
-              .where(eq(salesDischargeLines.id, existing.id));
-          }
-        }
-      }
+      if (delta !== 0) await syncDischargeSafe(orderId);
 
       return updatedItem;
     }
@@ -694,39 +498,6 @@ export async function annulOrderItem(
   // Anular un ítem retira el descuento del pedido (se vuelve a aplicar sobre lo que queda)
   await clearOrderDiscount(db, orderId);
 
-  // Reversa de stock/descarga por la porción anulada (misma lógica que 'update_qty' al reducir:
-  // repone stock e insumos y reduce las líneas de descarga en vez de borrarlas siempre).
-  const [existingDischarge] = await db.select().from(salesDischarge).where(eq(salesDischarge.orderId, orderId));
-  if (oi.productId && existingDischarge?.status === 'processed') {
-    const ingredients = await calcIngredientsForProduct(db, oi.productId, annulQty, order.branchId);
-    for (const l of ingredients) {
-      await applyStockEntry({
-        branchId: existingDischarge.branchId,
-        itemId: l.itemId,
-        areaId: l.productionAreaId,
-        qty: l.qty,
-        unitPrice: l.avgPrice,
-        documentType: 'reverso_descarga',
-        documentNumber: `DV-VOID-${orderId}`,
-        originDest: `Pedido ${orderId} — ítem anulado (${annulQty})`,
-      });
-    }
-    const allLines = await db.select().from(salesDischargeLines)
-      .where(eq(salesDischargeLines.dischargeId, existingDischarge.id));
-    for (const l of ingredients) {
-      const existing = allLines.find((dl) => dl.itemId === l.itemId && dl.recipeId === l.recipeId);
-      if (!existing) continue;
-      const newQtyLine = roundQty(Math.max(0, toNum(existing.qty) - l.qty));
-      if (newQtyLine <= 0) {
-        await db.delete(salesDischargeLines).where(eq(salesDischargeLines.id, existing.id));
-      } else {
-        const newCostLine = roundMoney(newQtyLine * toNum(existing.avgPrice));
-        await db.update(salesDischargeLines)
-          .set({ qty: String(newQtyLine), lineCost: String(newCostLine) })
-          .where(eq(salesDischargeLines.id, existing.id));
-      }
-    }
-  }
   if (oi.productId) await adjustProductStock(db, oi.productId, annulQty);
 
   if (isPartial) {
@@ -764,5 +535,7 @@ export async function annulOrderItem(
   if (oi.splitId) {
     await recalcSplitTotals(db, oi.splitId);
   }
+  // La descarga sigue a los ítems vigentes: repone los insumos de la porción anulada
+  await syncDischargeSafe(orderId);
   return { annulled: orderItemId, quantity: annulQty, partial: isPartial };
 }
