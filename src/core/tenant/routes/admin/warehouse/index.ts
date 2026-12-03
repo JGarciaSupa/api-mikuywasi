@@ -15,6 +15,7 @@ import {
 import * as catalog from '../../../controllers/admin/warehouse/catalog.controller';
 import * as movements from '../../../controllers/admin/warehouse/movements.controller';
 import * as recipesLedger from '../../../controllers/admin/warehouse/recipes-ledger.controller';
+import * as planning from '../../../controllers/admin/warehouse/planning.controller';
 
 const routes = new Hono();
 
@@ -109,6 +110,23 @@ routes.post('/recipes', requirePermission('almacen', 'almacen.recetas'), validat
 routes.put('/recipes/:id', requirePermission('almacen', 'almacen.recetas'), recipesLedger.updateRecipe);
 routes.post('/recipes/propagate-areas', requirePermission('almacen', 'almacen.recetas'), recipesLedger.propagateRecipeAreas);
 
+// ── Producción (recetas de producción / sub-recetas) ─────────────────────────
+routes.post('/recipes/:id/produce', requirePermission('almacen', 'almacen.recetas'), planning.produceRecipe);
+routes.get('/productions', planning.listProductions);
+routes.post('/productions/:id/void', requirePermission('almacen', 'almacen.recetas'), planning.voidProduction);
+
+// ── Reposición (punto de reorden por área) ───────────────────────────────────
+routes.get('/reorder-suggestions', planning.getReorderSuggestions);
+routes.post('/reorder-suggestions/requisition', requirePermission('almacen', 'almacen.requerimientos'), planning.createSuggestedRequisition);
+routes.put('/items/:itemId/areas/:areaId/reorder', requirePermission('almacen', 'almacen.gestionar_insumos'), planning.updateAreaReorder);
+
+// ── Cierre mensual y costos ──────────────────────────────────────────────────
+routes.get('/periods', planning.listPeriodClosings);
+routes.get('/periods/:id/balances', planning.getPeriodBalances);
+routes.post('/periods/close', requirePermission('almacen', 'almacen.configuracion'), planning.closePeriod);
+routes.post('/periods/reopen-last', requirePermission('almacen', 'almacen.configuracion'), planning.reopenLastPeriod);
+routes.post('/items/recalculate-costs', requirePermission('almacen', 'almacen.configuracion'), planning.recalculateCosts);
+
 // ── Flujo 8 — Descarga de venta ──────────────────────────────────────────────
 routes.get('/sales-discharge', recipesLedger.listSalesDischarges);
 routes.get('/sales-discharge/preview/:orderId', recipesLedger.previewSalesDischarge);
@@ -126,6 +144,15 @@ routes.get('/stock-snapshot', recipesLedger.getStockSnapshot);
 routes.get('/waste-log', recipesLedger.listWaste);
 routes.get('/items/:id/movements', recipesLedger.getItemMovements);
 
+
+// ── Reportes de almacén (valorizado, teórico vs real, mermas, vencimientos, porciones, rotación) ──
+const kardexPerm = requirePermission('almacen', 'almacen.kardex');
+routes.get('/reports/stock-valued', kardexPerm, planning.reportStockValued);
+routes.get('/reports/theoretical-vs-real', kardexPerm, planning.reportTheoreticalVsReal);
+routes.get('/reports/waste', kardexPerm, planning.reportWaste);
+routes.get('/reports/expiring', kardexPerm, planning.reportExpiring);
+routes.get('/reports/possible-portions', kardexPerm, planning.reportPossiblePortions);
+routes.get('/reports/rotation', kardexPerm, planning.reportRotation);
 
 // ── Configuración del almacén ────────────────────────────────────────────────
 routes.get('/settings', recipesLedger.listSettings);

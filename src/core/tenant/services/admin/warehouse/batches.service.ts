@@ -10,11 +10,13 @@ export async function listBatches(filters?: {
   expiringOnly?: boolean;
 }) {
   const db = getTenantDb();
+  // Estados al día sin depender de un cron: se recalculan al consultar
+  await refreshBatchStatuses();
   const conditions = [];
   if (filters?.areaId) conditions.push(eq(batches.areaId, filters.areaId));
   if (filters?.itemId) conditions.push(eq(batches.itemId, filters.itemId));
   if (filters?.status) {
-    conditions.push(eq(batches.status, filters.status as 'active' | 'expiring_soon' | 'expired' | 'depleted'));
+    conditions.push(eq(batches.status, filters.status as 'active' | 'expiring_soon' | 'expired' | 'depleted' | 'voided'));
   }
 
   let q = db
@@ -48,7 +50,7 @@ export async function refreshBatchStatuses(alertDays = 3) {
   const all = await db
     .select()
     .from(batches)
-    .where(sql`${batches.status} != 'depleted'`);
+    .where(sql`${batches.status} NOT IN ('depleted', 'voided')`);
 
   const updates = [];
   for (const batch of all) {

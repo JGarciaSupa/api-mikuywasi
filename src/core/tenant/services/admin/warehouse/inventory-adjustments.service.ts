@@ -9,6 +9,7 @@ import { getTenantDb } from '@/utils/tenant-context';
 import { toNum, roundQty, roundMoney } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
 import { reverseSourceMovements } from './shared/stock-reversal.service';
+import { assertPeriodOpen } from './periods.service';
 import {
   applyStockEntry,
   applyStockExit,
@@ -143,7 +144,16 @@ export async function closeInventoryAdjustment(id: number, actor?: AuditActor) {
 
   return db.transaction(async (tx) => {
     for (const line of adj.lines) {
-      const diff = toNum(line.adjustment);
+      // Durante el conteo el POS sigue vendiendo: un insumo contado se ajusta contra el stock de
+      // AHORA (antes contra el de la apertura y las ventas del día se descontaban dos veces). Un
+      // insumo que no se tocó (conteo = apertura) no se ajusta.
+      const counted = toNum(line.finalStock) !== toNum(line.closingStock);
+      if (!counted) continue;
+      const [snap] = await tx
+        .select({ stock: stockSnapshot.currentStock })
+        .from(stockSnapshot)
+        .where(and(eq(stockSnapshot.itemId, line.itemId), eq(stockSnapshot.areaId, adj.areaId)));
+      const diff = roundQty(toNum(line.finalStock) - toNum(snap?.stock));
       if (diff === 0) continue;
 
       const [item] = await tx.select().from(items).where(eq(items.id, line.itemId));
@@ -220,6 +230,7 @@ export async function voidInventoryAdjustment(id: number, actor?: AuditActor) {
 
   const [voided] = await db.transaction(async (tx) => {
     if (adj.status === 'closed') {
+      await assertPeriodOpen(tx, adj.processedAt, 'anular un documento procesado en un periodo cerrado');
       await reverseSourceMovements(tx, {
         sourceType: 'adjustment',
         sourceId: id,

@@ -5,15 +5,16 @@ import {
   storageAreas,
   items,
 } from '../../../../../db/tenant/schema';
-import { getTenantDb } from '../../../../../utils/tenant-context';
+import { getTenantDb, type TenantDb } from '../../../../../utils/tenant-context';
 import { toNum } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
 import { reverseSourceMovements } from './shared/stock-reversal.service';
+import { assertPeriodOpen } from './periods.service';
 import { applyStockEntry, applyStockExit } from './shared/stock-movement.service';
 import type { AuditActor } from './types';
 
-async function getTransferWithLines(id: number) {
-  const db = getTenantDb();
+async function getTransferWithLines(id: number, tx?: TenantDb) {
+  const db = tx ?? getTenantDb();
   const [tr] = await db.select().from(stockTransfers).where(eq(stockTransfers.id, id));
   if (!tr) return null;
   const lines = await db.select().from(stockTransferLines).where(eq(stockTransferLines.transferId, id));
@@ -93,7 +94,7 @@ export async function createStockTransfer(
       tx
     );
 
-    return getTransferWithLines(tr.id);
+    return getTransferWithLines(tr.id, tx);
   });
 }
 
@@ -106,6 +107,7 @@ export async function voidStockTransfer(id: number, actor?: AuditActor) {
   // Procesado: se anula con movimiento inverso en el kardex (antes no se podía)
   const [voided] = await db.transaction(async (tx) => {
     if (tr.status === 'processed') {
+      await assertPeriodOpen(tx, tr.processedAt, 'anular un documento procesado en un periodo cerrado');
       await reverseSourceMovements(tx, {
         sourceType: 'transfer',
         sourceId: id,
@@ -206,6 +208,6 @@ export async function processStockTransfer(id: number, actor?: AuditActor) {
       tx
     );
 
-    return getTransferWithLines(id);
+    return getTransferWithLines(id, tx);
   });
 }

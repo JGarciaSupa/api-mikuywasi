@@ -5,16 +5,19 @@ import {
   items,
   wasteLog,
 } from '@/db/tenant/schema';
-import { getTenantDb } from '@/utils/tenant-context';
+import { getTenantDb, type TenantDb } from '@/utils/tenant-context';
 import { toNum, roundQty, roundMoney } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
 import { reverseSourceMovements } from './shared/stock-reversal.service';
+import { assertPeriodOpen } from './periods.service';
 import { applyStockEntry, applyStockExit } from './shared/stock-movement.service';
 import { fetchItemWithUnits } from './shared/item-select';
 import type { AuditActor } from './types';
 
-async function getPortioningWithLines(id: number) {
-  const db = getTenantDb();
+// `tx`: dentro de una transacción hay que leer con ella (antes create/process devolvían null porque
+// leían con otra conexión antes del commit)
+async function getPortioningWithLines(id: number, tx?: TenantDb) {
+  const db = tx ?? getTenantDb();
   const [doc] = await db.select().from(portionings).where(eq(portionings.id, id));
   if (!doc) return null;
   const lines = await db.select().from(portioningLines).where(eq(portioningLines.portioningId, id));
@@ -55,7 +58,12 @@ export async function createPortioning(
   }
 
   return db.transaction(async (tx) => {
-    const outputQty = lines.reduce((s, l) => s + l.portionCount, 0);
+    // Lo usado del insumo origen = Σ equivalente (peso por porción) × N° de porciones; la merma es
+    // el resto (antes restaba el número de porciones a los kilos de entrada)
+    const outputQty = roundQty(lines.reduce((s, l) => s + l.equivalent * l.portionCount, 0));
+    if (outputQty > header.inputQty + 0.0005) {
+      throw new Error(`Las porciones suman ${outputQty} y la entrada es ${header.inputQty}: revisa el equivalente o el número de porciones`);
+    }
     const waste = roundQty(header.inputQty - outputQty);
     const wastePct = header.inputQty > 0 ? roundMoney((waste / header.inputQty) * 100, 2) : 0;
 
@@ -86,7 +94,7 @@ export async function createPortioning(
       );
     }
 
-    return getPortioningWithLines(doc.id);
+    return getPortioningWithLines(doc.id, tx);
   });
 }
 
@@ -98,6 +106,7 @@ export async function voidPortioning(id: number, actor?: AuditActor) {
   // Procesado: se anula con movimiento inverso en el kardex (antes no se podía)
   const [voided] = await db.transaction(async (tx) => {
     if (doc.status === 'processed') {
+      await assertPeriodOpen(tx, doc.processedAt, 'anular un documento procesado en un periodo cerrado');
       await reverseSourceMovements(tx, {
         sourceType: 'portioning',
         sourceId: id,
@@ -155,9 +164,17 @@ export async function processPortioning(id: number, actor?: AuditActor) {
       tx
     );
 
+    // El costo del insumo origen (incluida la merma) se reparte entre las porciones según su peso:
+    // costo por porción = costo total × equivalente / lo usado. Un precio unitario explícito manda.
+    const used = doc.lines.reduce((s, l) => s + toNum(l.equivalent) * toNum(l.portionCount), 0);
+    if (used > inputQty + 0.0005) {
+      throw new Error(`Las porciones suman ${roundQty(used)} y la entrada es ${inputQty}: revisa el equivalente o el número de porciones`);
+    }
+    const sourceCost = inputQty * sourcePrice;
     for (const line of doc.lines) {
       const qty = toNum(line.portionCount);
-      const linePrice = toNum(line.unitPrice) || sourcePrice;
+      const linePrice = toNum(line.unitPrice)
+        || (used > 0 ? roundMoney((sourceCost * toNum(line.equivalent)) / used) : sourcePrice);
 
       await applyStockEntry(
         {
@@ -177,7 +194,14 @@ export async function processPortioning(id: number, actor?: AuditActor) {
       // vez aquí con el stock leído fuera de la transacción y quedaba ponderado dos veces)
     }
 
-    const waste = toNum(doc.waste);
+    const waste = used > 0 ? roundQty(inputQty - used) : toNum(doc.waste);
+    if (used > 0) {
+      await tx.update(portionings).set({
+        outputQty: String(roundQty(used)),
+        waste: String(waste),
+        wastePct: String(inputQty > 0 ? roundMoney((waste / inputQty) * 100, 2) : 0),
+      }).where(eq(portionings.id, id));
+    }
     if (waste > 0 && source) {
       await tx.insert(wasteLog).values({
         branchId: doc.branchId,
@@ -216,6 +240,6 @@ export async function processPortioning(id: number, actor?: AuditActor) {
       tx
     );
 
-    return getPortioningWithLines(id);
+    return getPortioningWithLines(id, tx);
   });
 }
