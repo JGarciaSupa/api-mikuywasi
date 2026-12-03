@@ -414,6 +414,7 @@ export async function createMeasurementUnit(data: {
   name: string;
   dimension: UnitDimension;
   baseFactor?: string | null;
+  mustBeWhole?: boolean;
   isActive?: boolean;
 }) {
   const db = getTenantDb();
@@ -426,6 +427,7 @@ export async function updateMeasurementUnit(id: number, data: Partial<{
   name: string;
   dimension: UnitDimension;
   baseFactor: string | null;
+  mustBeWhole: boolean;
   isActive: boolean;
 }>) {
   const db = getTenantDb();

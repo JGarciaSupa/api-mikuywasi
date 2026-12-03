@@ -10,6 +10,9 @@ import {
 import { getTenantDb, type TenantDb } from '../../../../../utils/tenant-context';
 import { toNum, roundMoney } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
+import { lockDocumentStatus } from './shared/doc-lock';
+import { applyReceiptToOrder } from './purchase-orders.service';
+import { assertWholeQuantities } from './shared/whole-units';
 import { reverseSourceMovements } from './shared/stock-reversal.service';
 import { assertPeriodOpen } from './periods.service';
 import {
@@ -66,6 +69,7 @@ export async function createPurchaseDocument(
   actor?: AuditActor
 ) {
   const db = getTenantDb();
+  await assertWholeQuantities(db, lines.map((l) => ({ itemId: l.itemId, qty: String(l.qty) })));
 
   return db.transaction(async (tx) => {
     const subtotal = lines.reduce((s, l) => s + toNum(l.lineTotal), 0);
@@ -181,12 +185,14 @@ export async function processPurchaseDocument(id: number, actor?: AuditActor) {
   const docNumber = `${doc.series}-${doc.sequential}`;
 
   return db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'purchase_documents', id, ['draft'], 'El documento');
     await assertPeriodOpen(tx, doc.entryDate, 'procesar una compra con fecha de ingreso en un periodo cerrado');
     for (const line of doc.lines) {
       const qty = toNum(line.qty);
       // El kardex va en soles: una compra en otra moneda se convierte con su tipo de cambio
       const rate = doc.currency && doc.currency !== 'PEN' ? toNum(doc.exchangeRate) || 1 : 1;
-      const unitPrice = roundMoney((toNum(line.lineTotal) / (qty || 1)) * rate);
+      const docPrice = roundMoney(toNum(line.lineTotal) / (qty || 1));
+      const unitPrice = roundMoney(docPrice * rate);
 
       await applyStockEntry(
         {
@@ -216,12 +222,15 @@ export async function processPurchaseDocument(id: number, actor?: AuditActor) {
         itemId: line.itemId,
         supplierId: doc.supplierId,
         documentId: id,
-        purchasePrice: unitPrice,
+        purchasePrice: docPrice, // en la moneda del documento (currency)
         qty,
         purchaseDate: doc.entryDate,
         currency: doc.currency,
       });
     }
+
+    // Recepción de una orden de compra: suma lo recibido (con tolerancia) y actualiza su estado
+    await applyReceiptToOrder(tx, id, 1);
 
     const [processed] = await tx
       .update(purchaseDocuments)
@@ -259,6 +268,7 @@ export async function voidPurchaseDocument(id: number, actor?: AuditActor) {
 
   // Procesado: movimiento inverso en el kardex. Si algún insumo ya se usó, se rechaza.
   const [voided] = await db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'purchase_documents', id, [doc.status], 'El documento');
     if (doc.status === 'processed') {
       await assertPeriodOpen(tx, doc.processedAt, 'anular un documento procesado en un periodo cerrado');
       const docNumber = `${doc.series}-${doc.sequential}`;
@@ -279,6 +289,7 @@ export async function voidPurchaseDocument(id: number, actor?: AuditActor) {
       // Sus lotes y su precio en el historial dejan de contar
       await tx.update(batches).set({ currentQty: '0', status: 'voided' }).where(eq(batches.documentId, id));
       await tx.delete(purchasePriceHistory).where(eq(purchasePriceHistory.documentId, id));
+      await applyReceiptToOrder(tx, id, -1);
     }
     return tx.update(purchaseDocuments).set({ status: 'voided' }).where(eq(purchaseDocuments.id, id)).returning();
   });

@@ -8,6 +8,7 @@ import { assertPeriodOpen } from './periods.service';
 import { fetchItemWithUnits } from './shared/item-select';
 import { toLedgerQty } from './shared/units';
 import { writeAuditLog } from './shared/audit.service';
+import { lockDocumentStatus } from './shared/doc-lock';
 import type { AuditActor } from './types';
 
 /**
@@ -144,6 +145,7 @@ export async function voidProduction(id: number, actor?: AuditActor) {
   if (prod.status === 'voided') throw new Error('La producción ya está anulada');
 
   const [voided] = await db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'productions', id, ['processed'], 'La producción');
     await assertPeriodOpen(tx, prod.createdAt, 'anular un documento procesado en un periodo cerrado');
     await reverseSourceMovements(tx, {
       sourceType: 'production',

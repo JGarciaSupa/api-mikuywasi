@@ -8,6 +8,7 @@ import {
 import { getTenantDb } from '@/utils/tenant-context';
 import { toNum, roundQty, roundMoney } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
+import { lockDocumentStatus } from './shared/doc-lock';
 import { reverseSourceMovements } from './shared/stock-reversal.service';
 import { assertPeriodOpen } from './periods.service';
 import {
@@ -55,6 +56,9 @@ export async function openInventoryAdjustment(
 ) {
   const db = getTenantDb();
   await assertNoDraftMovements(db, params.areaId);
+  const [openOne] = await db.select({ code: inventoryAdjustments.code }).from(inventoryAdjustments)
+    .where(and(eq(inventoryAdjustments.areaId, params.areaId), eq(inventoryAdjustments.status, 'open'))).limit(1);
+  if (openOne) throw new Error(`El área ya tiene un inventario abierto (${openOne.code}): ciérralo o anúlalo antes de abrir otro`);
 
   const snapshots = await db
     .select()
@@ -125,6 +129,7 @@ export async function updateAdjustmentLines(
       .update(adjustmentLines)
       .set({
         finalStock: String(line.finalStock),
+        counted: true,
         adjustment: String(adjustment),
         adjustmentValue: String(roundMoney(adjustment * avg)),
       })
@@ -143,16 +148,21 @@ export async function closeInventoryAdjustment(id: number, actor?: AuditActor) {
   const docNumber = adj.code;
 
   return db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'inventory_adjustments', id, ['open'], 'El ajuste');
+    const legacy = !adj.lines.some((l: typeof adjustmentLines.$inferSelect) => l.counted);
     for (const line of adj.lines) {
       // Durante el conteo el POS sigue vendiendo: un insumo contado se ajusta contra el stock de
       // AHORA (antes contra el de la apertura y las ventas del día se descontaban dos veces). Un
       // insumo que no se tocó (conteo = apertura) no se ajusta.
-      const counted = toNum(line.finalStock) !== toNum(line.closingStock);
+      // Solo las líneas que el almacenero contó (aunque el conteo coincida con la apertura). Un conteo
+      // abierto antes de la migración 0115 no tiene la marca: ahí cuenta lo que cambió.
+      const counted = legacy ? toNum(line.finalStock) !== toNum(line.closingStock) : line.counted;
       if (!counted) continue;
       const [snap] = await tx
         .select({ stock: stockSnapshot.currentStock })
         .from(stockSnapshot)
-        .where(and(eq(stockSnapshot.itemId, line.itemId), eq(stockSnapshot.areaId, adj.areaId)));
+        .where(and(eq(stockSnapshot.itemId, line.itemId), eq(stockSnapshot.areaId, adj.areaId)))
+        .for('update');
       const diff = roundQty(toNum(line.finalStock) - toNum(snap?.stock));
       if (diff === 0) continue;
 
@@ -229,6 +239,7 @@ export async function voidInventoryAdjustment(id: number, actor?: AuditActor) {
   if (adj.status === 'voided') throw new Error('El ajuste ya está anulado');
 
   const [voided] = await db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'inventory_adjustments', id, [adj.status], 'El ajuste');
     if (adj.status === 'closed') {
       await assertPeriodOpen(tx, adj.processedAt, 'anular un documento procesado en un periodo cerrado');
       await reverseSourceMovements(tx, {

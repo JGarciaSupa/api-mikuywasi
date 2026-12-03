@@ -81,6 +81,8 @@ export const measurementUnits = pgTable('measurement_units', {
 	name: varchar('name', { length: 100 }).notNull(),
 	dimension: varchar('dimension', { length: 50 }).notNull(),
 	baseFactor: decimal('base_factor', { precision: 14, scale: 6 }),
+	// Unidad que no admite fracciones (und, botella, caja): las cantidades de documentos deben ser enteras
+	mustBeWhole: boolean('must_be_whole').default(false).notNull(),
 	isActive: boolean('is_active').default(true).notNull(),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }),
@@ -162,6 +164,8 @@ export const productions = pgTable('productions', {
 
 export const purchaseDocuments = pgTable('purchase_documents', {
 	id: serial('id').primaryKey(),
+	// Orden de compra que recibe este documento (null = compra directa)
+	purchaseOrderId: integer('purchase_order_id'),
 	branchId: integer('branch_id').notNull().references(() => branches.id), // Qué sede realiza la compra
 	documentType: varchar('document_type', { length: 30, enum: ['invoice', 'receipt', 'delivery_note'] as const }).notNull(),
 	series: varchar('series', { length: 10 }).notNull(),
@@ -202,6 +206,8 @@ export const purchaseDocuments = pgTable('purchase_documents', {
 
 export const purchaseDocumentLines = pgTable('purchase_document_lines', {
 	id: serial('id').primaryKey(),
+	// Línea de la orden de compra que recibe (null = compra directa)
+	orderLineId: integer('order_line_id'),
 	documentId: integer('document_id').notNull().references(() => purchaseDocuments.id, { onDelete: 'cascade' }),
 	itemId: integer('item_id').notNull().references(() => items.id),
 	qty: decimal('qty', { precision: 12, scale: 3 }).notNull(),
@@ -390,6 +396,8 @@ export const adjustmentLines = pgTable('adjustment_lines', {
 	closingStock: decimal('closing_stock', { precision: 12, scale: 3 }).notNull().default('0'),
 	finalStock: decimal('final_stock', { precision: 12, scale: 3 }).notNull().default('0'),
 	adjustment: decimal('adjustment', { precision: 12, scale: 3 }).notNull().default('0'),
+	// El almacenero registró un conteo para esta línea (aunque coincida con la apertura)
+	counted: boolean('counted').default(false).notNull(),
 	avgPrice: decimal('avg_price', { precision: 12, scale: 4 }).notNull().default('0'),
 	adjustmentValue: decimal('adjustment_value', { precision: 12, scale: 4 }).notNull().default('0'),
 });
@@ -606,6 +614,10 @@ export const salesDischarge = pgTable('sales_discharge', {
 
 export const salesDischargeLines = pgTable('sales_discharge_lines', {
 	id: serial('id').primaryKey(),
+	// Ítem del pedido y su cantidad al descontar: congela la receta usada (cambiarla después no
+	// reescribe lo ya vendido); null en descargas anteriores a 0115
+	orderItemId: integer('order_item_id'),
+	orderItemQty: integer('order_item_qty'),
 	dischargeId: integer('discharge_id').notNull().references(() => salesDischarge.id, { onDelete: 'cascade' }),
 	itemId: integer('item_id').notNull().references(() => items.id),
 	recipeId: integer('recipe_id').references(() => recipes.id), // nullable: null cuando la descarga proviene de extra directo (item)
@@ -1046,4 +1058,43 @@ export const stockPeriodBalances = pgTable('stock_period_balances', {
 	value: decimal('value', { precision: 14, scale: 2 }).notNull().default('0'),
 }, (table) => ({
 	closingIdx: index('stock_period_balances_closing_idx').on(table.closingId),
+}));
+
+// ==========================================
+// 📝 ÓRDENES DE COMPRA
+// ==========================================
+
+// Orden de compra (Purchase Order de ERPNext): lo pedido al proveedor. Se recibe con uno o varios
+// documentos de compra (recepción parcial) con tolerancia de exceso configurable.
+export const purchaseOrders = pgTable('purchase_orders', {
+	id: serial('id').primaryKey(),
+	branchId: integer('branch_id').notNull().references(() => branches.id),
+	supplierId: integer('supplier_id').notNull().references(() => suppliers.id),
+	areaId: integer('area_id').notNull().references(() => storageAreas.id),
+	status: varchar('status', { length: 20, enum: ['draft', 'approved', 'partially_received', 'received', 'closed', 'cancelled'] as const })
+		.notNull().default('draft'),
+	expectedDate: date('expected_date'),
+	currency: varchar('currency', { length: 10 }).notNull().default('PEN'),
+	exchangeRate: decimal('exchange_rate', { precision: 8, scale: 4 }).notNull().default('1'),
+	total: decimal('total', { precision: 12, scale: 2 }).notNull().default('0'),
+	notes: varchar('notes', { length: 255 }),
+	source: varchar('source', { length: 30 }),
+	createdBy: varchar('created_by', { length: 100 }),
+	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+	approvedAt: timestamp('approved_at', { withTimezone: true }),
+	closedAt: timestamp('closed_at', { withTimezone: true }),
+}, (table) => ({
+	branchIdx: index('purchase_orders_branch_idx').on(table.branchId),
+	statusIdx: index('purchase_orders_status_idx').on(table.status),
+}));
+
+export const purchaseOrderLines = pgTable('purchase_order_lines', {
+	id: serial('id').primaryKey(),
+	orderId: integer('order_id').notNull().references(() => purchaseOrders.id, { onDelete: 'cascade' }),
+	itemId: integer('item_id').notNull().references(() => items.id),
+	qty: decimal('qty', { precision: 12, scale: 3 }).notNull(),
+	unitPrice: decimal('unit_price', { precision: 12, scale: 4 }).notNull().default('0'),
+	receivedQty: decimal('received_qty', { precision: 12, scale: 3 }).notNull().default('0'),
+}, (table) => ({
+	orderIdx: index('purchase_order_lines_order_idx').on(table.orderId),
 }));

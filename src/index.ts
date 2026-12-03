@@ -7,9 +7,13 @@ import tenantRoutes from '@/core/tenant';
 import { getClientIp } from './utils/ip';
 import { healthHandler } from './deploy/health';
 // import { initJobs } from './jobs';
+import { startWarehouseDailyJob } from './jobs/warehouse-daily';
 
 // Initialize background jobs
 // initJobs();
+
+// Almacén: estados de lotes y reposición automática diaria (ver src/jobs/warehouse-daily.ts)
+startWarehouseDailyJob();
 
 const app = new Hono();
 

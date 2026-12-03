@@ -806,6 +806,13 @@
       "when": 1796420000000,
       "tag": "0114_add_stock_period_closings",
       "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1796430000000,
+      "tag": "0115_add_purchase_orders_and_whole_units",
+      "breakpoints": true
     }
   ]
 }

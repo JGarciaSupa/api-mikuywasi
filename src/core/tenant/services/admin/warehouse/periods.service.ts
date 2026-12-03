@@ -127,7 +127,7 @@ export async function reopenLastPeriod(actor?: AuditActor) {
 
 // ── Recalcular costo promedio ────────────────────────────────────────────────
 
-/** Movimientos que no cambian el costo del insumo (igual que INTERNAL_MOVEMENTS en stock-movement) */
+/** Movimientos que no cambian el costo del insumo (mismo conjunto que INTERNAL_MOVEMENTS en stock-movement) */
 const INTERNAL = new Set(['transferencia', 'requerimiento', 'anulacion_transferencia', 'anulacion_requerimiento']);
 
 /**

@@ -1,5 +1,5 @@
 import { eq, and, inArray, sql, isNull } from 'drizzle-orm';
-import { orders, orderItems, orderSplits, tables, orderPayments, paymentMethods } from '../../../../../db/tenant/schema';
+import { orders, orderItems, orderItemExtras, orderSplits, tables, orderPayments, paymentMethods } from '../../../../../db/tenant/schema';
 
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { type TaxSnapshotEntry, prorateTaxSnapshot } from '../../shared/taxes.service';
@@ -603,7 +603,7 @@ export async function splitItemQuantity(
     })
     .where(eq(orderItems.id, itemId));
 
-  await db.insert(orderItems).values({
+  const [newItem] = await db.insert(orderItems).values({
     orderId,
     splitId: targetSplitId,
     productId: item.productId,
@@ -616,7 +616,25 @@ export async function splitItemQuantity(
     notes: item.notes,
     totalPrice: newTotalPrice,
     taxSnapshot: newTaxSnapshot as any,
-  });
+  }).returning();
+
+  // Los extras son POR UNIDAD: la parte nueva lleva los mismos sabores por unidad y el importe
+  // cobrado se reparte en proporción (antes quedaba sin extras y el stock de sus insumos se reponía)
+  const extras = await db.select().from(orderItemExtras).where(eq(orderItemExtras.orderItemId, itemId));
+  for (const ex of extras) {
+    const movedTotal = (parseFloat(ex.totalPrice) * qty / item.quantity).toFixed(2);
+    await db.insert(orderItemExtras).values({
+      orderItemId: newItem.id,
+      extraId: ex.extraId,
+      qty: ex.qty,
+      freeQty: ex.freeQty,
+      unitPrice: ex.unitPrice,
+      totalPrice: movedTotal,
+    });
+    await db.update(orderItemExtras)
+      .set({ totalPrice: (parseFloat(ex.totalPrice) - parseFloat(movedTotal)).toFixed(2) })
+      .where(eq(orderItemExtras.id, ex.id));
+  }
 
   const splitsToRecalc = new Set<number>();
   if (item.splitId !== null) splitsToRecalc.add(item.splitId);

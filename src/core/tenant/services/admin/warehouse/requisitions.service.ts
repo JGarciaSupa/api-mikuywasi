@@ -1,4 +1,4 @@
-import { eq, desc, and } from 'drizzle-orm';
+import { eq, desc, and, asc, sql } from 'drizzle-orm';
 import {
   requisitions,
   requisitionLines,
@@ -10,6 +10,8 @@ import {
 import { getTenantDb, type TenantDb } from '../../../../../utils/tenant-context';
 import { toNum } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
+import { lockDocumentStatus } from './shared/doc-lock';
+import { assertWholeQuantities } from './shared/whole-units';
 import { reverseSourceMovements } from './shared/stock-reversal.service';
 import { assertPeriodOpen } from './periods.service';
 import type { AuditActor } from './types';
@@ -47,21 +49,35 @@ export async function getRequisitionById(id: number) {
   return getRequisitionWithLines(id);
 }
 
+/**
+ * Área central de la sucursal: primero la de un almacén central de esa sucursal, luego la de un
+ * central compartido (sin sucursal). Antes se tomaba cualquier central y con dos sucursales se
+ * descontaba del central de la otra. Determinístico (por id).
+ */
+async function findCentralArea(db: TenantDb, branchId: number | null | undefined) {
+  const [row] = await db
+    .select({ id: storageAreas.id })
+    .from(storageAreas)
+    .innerJoin(warehouses, eq(storageAreas.warehouseId, warehouses.id))
+    .where(and(
+      eq(warehouses.isCentral, true),
+      branchId ? sql`(${warehouses.branchId} = ${branchId} OR ${warehouses.branchId} IS NULL)` : sql`true`,
+    ))
+    .orderBy(sql`${warehouses.branchId} IS NULL`, asc(storageAreas.id))
+    .limit(1);
+  return row;
+}
+
 export async function createRequisition(
   header: { branchId: number; areaId: number; areaManager?: string; reference?: string; createdBy?: string },
   lines: { itemId: number; requestedQty: number; servedQty?: number }[],
   actor?: AuditActor
 ) {
   const db = getTenantDb();
+  await assertWholeQuantities(db, lines.map((l) => ({ itemId: l.itemId, qty: l.requestedQty })));
 
   // El almacén central es aquel cuyo warehouse tiene isCentral=true
-  const centralArea = await db
-    .select({ id: storageAreas.id })
-    .from(storageAreas)
-    .innerJoin(warehouses, eq(storageAreas.warehouseId, warehouses.id))
-    .where(eq(warehouses.isCentral, true))
-    .limit(1);
-  const central = centralArea[0];
+  const central = await findCentralArea(db, header.branchId);
   if (!central) throw new Error('No hay almacén central configurado');
 
   return db.transaction(async (tx) => {
@@ -109,6 +125,7 @@ export async function voidRequisition(id: number, actor?: AuditActor) {
   if (req.status === 'voided') throw new Error('El requerimiento ya está anulado');
   // Procesado: se anula con movimiento inverso en el kardex (antes no se podía)
   const [voided] = await db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'requisitions', id, [req.status], 'El requerimiento');
     if (req.status === 'processed') {
       await assertPeriodOpen(tx, req.processedAt, 'anular un documento procesado en un periodo cerrado');
       await reverseSourceMovements(tx, {
@@ -146,18 +163,13 @@ export async function processRequisition(id: number, actor?: AuditActor) {
   if (req.status !== 'draft') throw new Error('El requerimiento ya fue procesado');
 
   // El almacén central es aquel cuyo warehouse tiene isCentral=true
-  const centralArea = await db
-    .select({ id: storageAreas.id })
-    .from(storageAreas)
-    .innerJoin(warehouses, eq(storageAreas.warehouseId, warehouses.id))
-    .where(eq(warehouses.isCentral, true))
-    .limit(1);
-  const central = centralArea[0];
+  const central = await findCentralArea(db, req.branchId);
   if (!central) throw new Error('No hay almacén central configurado');
 
   const docNumber = `RQ-${id}`;
 
   return db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'requisitions', id, ['draft'], 'El requerimiento');
     for (const line of req.lines) {
       const served = toNum(line.servedQty);
       if (served <= 0) continue;

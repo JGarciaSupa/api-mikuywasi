@@ -186,7 +186,8 @@ export async function createRecipe(
 ) {
   const db = getTenantDb();
 
-  return db.transaction(async (tx) => {
+  // Se lee después del commit (dentro de la transacción la receta nueva no es visible con otra conexión)
+  const savedId = await db.transaction(async (tx) => {
     const { productionAreaId, branchId: rawBranchId, ...recipeData } = header;
     const branchId = rawBranchId ?? 1;
 
@@ -241,8 +242,9 @@ export async function createRecipe(
       }
     }
 
-    return getRecipeById(recipe.id, branchId);
+    return recipe.id;
   });
+  return getRecipeById(savedId, header.branchId ?? 1);
 }
 
 export async function updateRecipe(
@@ -259,7 +261,8 @@ export async function updateRecipe(
 ) {
   const db = getTenantDb();
 
-  return db.transaction(async (tx) => {
+  // Se lee después del commit (dentro de la transacción la receta nueva no es visible con otra conexión)
+  const savedId = await db.transaction(async (tx) => {
     const { productionAreaId, branchId: rawBranchId, ...recipeData } = header;
     const branchId = rawBranchId ?? 1;
 
@@ -336,8 +339,9 @@ export async function updateRecipe(
       }
     }
 
-    return getRecipeById(id, branchId);
+    return id;
   });
+  return savedId == null ? null : getRecipeById(savedId, header.branchId ?? 1);
 }
 
 /**

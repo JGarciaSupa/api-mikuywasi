@@ -4,6 +4,8 @@ import * as reorder from '../../../services/admin/warehouse/reorder.service';
 import * as production from '../../../services/admin/warehouse/productions.service';
 import * as periods from '../../../services/admin/warehouse/periods.service';
 import * as reports from '../../../services/admin/warehouse/reports.service';
+import * as orders from '../../../services/admin/warehouse/purchase-orders.service';
+import * as batchesSvc from '../../../services/admin/warehouse/batches.service';
 import { getAuditActor, jsonError } from '@/utils/helpers';
 
 const optInt = (v: string | undefined) => (v ? parseInt(v, 10) || undefined : undefined);
@@ -189,3 +191,63 @@ export const reportPossiblePortions = report('porciones posibles', async (c) => 
   if (!f.branchId) throw new Error('branchId requerido');
   return reports.possiblePortions({ ...f, branchId: f.branchId });
 });
+
+// ── Órdenes de compra ────────────────────────────────────────────────────────
+const poLine = z.object({ itemId: z.number().int().positive(), qty: z.number().positive(), unitPrice: z.number().min(0) });
+const poSchema = z.object({
+  branchId: z.number().int().positive(),
+  supplierId: z.number().int().positive(),
+  areaId: z.number().int().positive(),
+  expectedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  currency: z.string().max(10).optional(),
+  exchangeRate: z.number().positive().optional(),
+  notes: z.string().max(255).nullable().optional(),
+  lines: z.array(poLine).min(1, 'Agrega al menos un insumo'),
+});
+const receiptSchema = z.object({
+  documentType: z.enum(['invoice', 'receipt', 'delivery_note']),
+  series: z.string().min(1).max(10),
+  sequential: z.string().min(1).max(20),
+  issueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  entryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  lines: z.array(z.object({ orderLineId: z.number().int().positive(), qty: z.number().min(0), unitPrice: z.number().min(0).optional() })).optional(),
+});
+const suggestedPoSchema = z.object({
+  branchId: z.number().int().positive(),
+  areaId: z.number().int().positive(),
+  supplierId: z.number().int().positive(),
+  lines: z.array(z.object({ itemId: z.number().int().positive(), qty: z.number().positive(), unitPrice: z.number().min(0).optional() })).optional(),
+});
+
+const handle = (fallback: string, run: (c: Context) => Promise<unknown>, okStatus: 200 | 201 = 200, message?: string) => async (c: Context) => {
+  try {
+    const data = await run(c);
+    return c.json({ success: true, ...(message ? { message } : {}), data }, okStatus);
+  } catch (e) {
+    return jsonError(c, e, fallback);
+  }
+};
+const idParam = (c: Context) => parseInt(c.req.param('id') || '0', 10);
+
+export const listPurchaseOrders = handle('Error al listar órdenes de compra', (c) =>
+  orders.listPurchaseOrders({ branchId: optInt(c.req.query('branchId')), status: c.req.query('status') || undefined }));
+export const getPurchaseOrder = handle('Error al obtener la orden de compra', async (c) => {
+  const o = await orders.getPurchaseOrderById(idParam(c));
+  if (!o) throw new Error('Orden de compra no encontrada');
+  return o;
+});
+export const createPurchaseOrder = handle('Error al crear la orden de compra', async (c) =>
+  orders.createPurchaseOrder(await body(c, poSchema), getAuditActor(c)), 201, 'Orden de compra creada');
+export const approvePurchaseOrder = handle('Error al aprobar la orden de compra', (c) =>
+  orders.approvePurchaseOrder(idParam(c), getAuditActor(c)), 200, 'Orden de compra aprobada');
+export const cancelPurchaseOrder = handle('Error al cancelar la orden de compra', (c) =>
+  orders.cancelPurchaseOrder(idParam(c), getAuditActor(c)), 200, 'Orden de compra cancelada/cerrada');
+export const receivePurchaseOrder = handle('Error al registrar la recepción', async (c) =>
+  orders.createReceiptFromOrder(idParam(c), await body(c, receiptSchema), getAuditActor(c)), 201, 'Recepción creada en borrador: procésala en Documentos de compra');
+export const createSuggestedPurchaseOrder = handle('Error al crear la orden sugerida', async (c) =>
+  reorder.createSuggestedPurchaseOrder(await body(c, suggestedPoSchema), getAuditActor(c)), 201, 'Orden de compra sugerida creada (borrador)');
+
+// ── Baja de lotes vencidos ───────────────────────────────────────────────────
+const writeOffSchema = z.object({ branchId: z.number().int().positive(), areaId: z.number().int().positive() });
+export const writeOffExpired = handle('Error al dar de baja los vencidos', async (c) =>
+  batchesSvc.writeOffExpiredBatches(await body(c, writeOffSchema), getAuditActor(c)), 201, 'Vencidos dados de baja');

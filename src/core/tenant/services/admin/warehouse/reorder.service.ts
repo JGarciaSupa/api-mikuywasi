@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   itemAreaAssignments,
@@ -15,6 +15,7 @@ import {
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { roundQty, toNum } from './shared/numbers';
 import { createRequisition } from './requisitions.service';
+import { createPurchaseOrder, lastPurchasePrices, pendingOrderQty } from './purchase-orders.service';
 import type { AuditActor } from './types';
 
 /**
@@ -24,7 +25,8 @@ import type { AuditActor } from './types';
  *   compras en borrador hacia esa área), para no pedir dos veces.
  * - Cantidad sugerida: `reorder_qty` si se definió; si no, lo necesario para llegar al doble del mínimo.
  *   Nunca menos de lo que falta para volver al mínimo.
- * - Área de un almacén central → se compra; otra área → se pide al central (requerimiento).
+ * - Área de un almacén central → orden de compra sugerida; otra área → requerimiento al central.
+ * - "En camino" también cuenta lo pendiente de órdenes de compra aprobadas.
  */
 
 const CONSUMPTION_DAYS = 30;
@@ -94,9 +96,11 @@ export async function getReorderSuggestions(filters: { branchId?: number; areaId
     .select({ itemId: purchaseDocumentLines.itemId, areaId: purchaseDocuments.areaId, qty: sql<string>`SUM(${purchaseDocumentLines.qty})::text` })
     .from(purchaseDocumentLines)
     .innerJoin(purchaseDocuments, eq(purchaseDocumentLines.documentId, purchaseDocuments.id))
-    .where(and(eq(purchaseDocuments.status, 'draft'), inArray(purchaseDocuments.areaId, areaIds)))
+    // Una compra en borrador que recibe una orden ya está contada en lo pendiente de la orden
+    .where(and(eq(purchaseDocuments.status, 'draft'), inArray(purchaseDocuments.areaId, areaIds), isNull(purchaseDocuments.purchaseOrderId)))
     .groupBy(purchaseDocumentLines.itemId, purchaseDocuments.areaId);
-  for (const r of [...reqRows, ...purRows]) {
+  const poRows = await pendingOrderQty(db, areaIds);
+  for (const r of [...reqRows, ...purRows, ...poRows]) {
     pending.set(key(r.itemId, r.areaId), roundQty((pending.get(key(r.itemId, r.areaId)) ?? 0) + toNum(r.qty)));
   }
 
@@ -196,3 +200,33 @@ export async function createSuggestedRequisition(
   );
 }
 
+/** Orden de compra sugerida (borrador) para un área central con lo que está bajo su punto de reorden */
+export async function createSuggestedPurchaseOrder(
+  params: { branchId: number; areaId: number; supplierId: number; lines?: { itemId: number; qty: number; unitPrice?: number }[] },
+  actor?: AuditActor,
+) {
+  const db = getTenantDb();
+  const [area] = await db
+    .select({ isCentral: warehouses.isCentral })
+    .from(storageAreas)
+    .innerJoin(warehouses, eq(storageAreas.warehouseId, warehouses.id))
+    .where(eq(storageAreas.id, params.areaId));
+  if (!area) throw new Error('Área de almacén no encontrada');
+  if (!area.isCentral) throw new Error('Las áreas de cocina o bar se reponen con requerimientos al central');
+
+  let lines = params.lines?.filter((l) => l.qty > 0);
+  if (!lines?.length) {
+    const suggestions = await getReorderSuggestions({ areaId: params.areaId });
+    lines = suggestions.filter((s) => s.suggestedQty > 0).map((s) => ({ itemId: s.itemId, qty: s.suggestedQty }));
+  }
+  if (!lines.length) throw new Error('No hay insumos bajo el mínimo en esta área');
+  const prices = await lastPurchasePrices(db, lines.map((l) => l.itemId));
+  return createPurchaseOrder({
+    branchId: params.branchId,
+    supplierId: params.supplierId,
+    areaId: params.areaId,
+    source: 'reposicion',
+    notes: 'Reposición sugerida',
+    lines: lines.map((l) => ({ itemId: l.itemId, qty: l.qty, unitPrice: l.unitPrice ?? prices.get(l.itemId) ?? 0 })),
+  }, actor);
+}

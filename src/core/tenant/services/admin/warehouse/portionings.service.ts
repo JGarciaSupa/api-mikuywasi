@@ -8,6 +8,8 @@ import {
 import { getTenantDb, type TenantDb } from '@/utils/tenant-context';
 import { toNum, roundQty, roundMoney } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
+import { lockDocumentStatus } from './shared/doc-lock';
+import { assertWholeQuantities } from './shared/whole-units';
 import { reverseSourceMovements } from './shared/stock-reversal.service';
 import { assertPeriodOpen } from './periods.service';
 import { applyStockEntry, applyStockExit } from './shared/stock-movement.service';
@@ -51,6 +53,7 @@ export async function createPortioning(
   actor?: AuditActor
 ) {
   const db = getTenantDb();
+  await assertWholeQuantities(db, lines.map((l) => ({ itemId: l.targetItemId, qty: l.portionCount })));
 
   const [source] = await db.select().from(items).where(eq(items.id, header.sourceItemId));
   if (!source?.portionable) {
@@ -105,6 +108,7 @@ export async function voidPortioning(id: number, actor?: AuditActor) {
   if (doc.status === 'voided') throw new Error('El porcionamiento ya está anulado');
   // Procesado: se anula con movimiento inverso en el kardex (antes no se podía)
   const [voided] = await db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'portionings', id, [doc.status], 'El porcionamiento');
     if (doc.status === 'processed') {
       await assertPeriodOpen(tx, doc.processedAt, 'anular un documento procesado en un periodo cerrado');
       await reverseSourceMovements(tx, {
@@ -145,6 +149,7 @@ export async function processPortioning(id: number, actor?: AuditActor) {
   const docNumber = `PC-${id}`;
 
   return db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'portionings', id, ['draft'], 'El porcionamiento');
     const source = await fetchItemWithUnits(tx, doc.sourceItemId);
     const inputQty = toNum(doc.inputQty);
     const sourcePrice = toNum(source?.avgPrice);
@@ -209,11 +214,11 @@ export async function processPortioning(id: number, actor?: AuditActor) {
         itemId: doc.sourceItemId,
         areaId: doc.areaId,
         subcategoryId: source.subcategoryId!,
-        date: new Date().toISOString().slice(0, 10),
+        date: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date()),
         usedQty: String(inputQty),
         waste: String(waste),
         wasteValue: String(roundMoney(waste * sourcePrice)),
-        wastePct: doc.wastePct,
+        wastePct: String(inputQty > 0 ? roundMoney((waste / inputQty) * 100, 2) : 0),
         unit: source.ledgerUnit,
       });
     }

@@ -8,6 +8,8 @@ import {
 import { getTenantDb, type TenantDb } from '../../../../../utils/tenant-context';
 import { toNum } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
+import { lockDocumentStatus } from './shared/doc-lock';
+import { assertWholeQuantities } from './shared/whole-units';
 import { reverseSourceMovements } from './shared/stock-reversal.service';
 import { assertPeriodOpen } from './periods.service';
 import { applyStockEntry, applyStockExit } from './shared/stock-movement.service';
@@ -61,6 +63,7 @@ export async function createStockTransfer(
   actor?: AuditActor
 ) {
   const db = getTenantDb();
+  await assertWholeQuantities(db, lines.map((l) => ({ itemId: l.itemId, qty: l.ledgerQty })));
   if (header.sourceAreaId === header.targetAreaId) {
     throw new Error('El área origen y destino deben ser diferentes');
   }
@@ -106,6 +109,7 @@ export async function voidStockTransfer(id: number, actor?: AuditActor) {
   if (tr.status === 'voided') throw new Error('La transferencia ya está anulada');
   // Procesado: se anula con movimiento inverso en el kardex (antes no se podía)
   const [voided] = await db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'stock_transfers', id, [tr.status], 'La transferencia');
     if (tr.status === 'processed') {
       await assertPeriodOpen(tx, tr.processedAt, 'anular un documento procesado en un periodo cerrado');
       await reverseSourceMovements(tx, {
@@ -145,6 +149,7 @@ export async function processStockTransfer(id: number, actor?: AuditActor) {
   const docNumber = `TR-${id}`;
 
   return db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'stock_transfers', id, ['draft'], 'La transferencia');
     for (const line of tr.lines) {
       const qty = toNum(line.ledgerQty);
       if (qty <= 0) continue;
