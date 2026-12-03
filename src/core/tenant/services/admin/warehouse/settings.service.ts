@@ -10,7 +10,15 @@ const DEFAULTS: Record<string, { value: string; description: string }> = {
   costing_method: { value: 'PP', description: 'Método de costeo: PP = Precio Promedio Ponderado' },
   active_period: { value: '', description: 'Período contable activo AAAA-MM' },
   stock_alert_days: { value: '3', description: 'Días de anticipación para alertas de vencimiento' },
+  over_receipt_allowance_pct: { value: '5', description: 'Tolerancia (%) para recibir más de lo pedido en una orden de compra (productos al peso)' },
+  auto_reorder: { value: 'false', description: 'Crear cada mañana los requerimientos sugeridos de las áreas bajo su punto de reorden' },
 };
+
+/** Valor de un parámetro del almacén (o su valor por defecto) */
+export async function getSetting(key: keyof typeof DEFAULTS | string, db = getTenantDb()): Promise<string> {
+  const [row] = await db.select().from(systemSettings).where(eq(systemSettings.key, key));
+  return row?.value ?? DEFAULTS[key]?.value ?? '';
+}
 
 export async function listSettings() {
   const db = getTenantDb();

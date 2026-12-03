@@ -170,6 +170,32 @@ Ver también: [`gastropro360_flujos.md`](../../gastropro360_flujos.md) (flujos e
 - Porcionamiento: usado = equivalente × porciones; la merma va al costo de la porción.
 - Lotes: salida FEFO.
 
+## Órdenes de compra, unidades enteras, vencidos y reposición automática (desde 2026-12-03, migración 0115)
+
+| Método | Ruta | Permiso | Descripción |
+|---|---|---|---|
+| GET | `/purchase-orders?branchId=&status=` | — | Órdenes de compra (`OC-<id>`) |
+| GET | `/purchase-orders/:id` | — | Detalle con pedido, recibido y pendiente por línea |
+| POST | `/purchase-orders` | `compras` | `{ branchId, supplierId, areaId, expectedDate?, lines:[{itemId,qty,unitPrice}] }` → borrador |
+| POST | `/purchase-orders/:id/approve` | `compras` | Borrador → aprobada |
+| POST | `/purchase-orders/:id/receive` | `compras` | `{ documentType, series, sequential, issueDate, lines?:[{orderLineId,qty}] }` → documento de compra en borrador ligado a la orden |
+| POST | `/purchase-orders/:id/cancel` | `compras` | Sin recepciones: cancela. Con recepciones parciales: cierra |
+| POST | `/reorder-suggestions/purchase-order` | `compras` | `{ branchId, areaId (central), supplierId }`: orden sugerida con el último precio |
+| POST | `/batches/write-off-expired` | `salidas` | `{ branchId, areaId }`: salida "Baja de vencidos" con los lotes vencidos |
+
+**Recepción**
+- Al procesar el documento de compra se suma lo recibido a la orden.
+- Si supera lo pedido más la tolerancia `over_receipt_allowance_pct` (parámetro, 5 % por defecto), se rechaza.
+- Anular el documento descuenta lo recibido.
+
+**Unidades enteras:** `measurement_units.mustBeWhole` rechaza cantidades con decimales en compras, órdenes, requerimientos, traslados, salidas y porciones.
+
+**Reposición automática:** con el parámetro `auto_reorder = true`, cada día a las 6:00 (Lima) se crea en borrador el requerimiento sugerido de cada área bajo su punto de reorden (uno por área y día). Variable de entorno para apagarlo: `WAREHOUSE_DAILY_JOB=false`.
+
+**Inventario físico**
+- Solo se ajustan las líneas contadas (`counted`); la pantalla envía solo las que se editaron.
+- No puede haber dos conteos abiertos en la misma área.
+
 ## Consultas
 
 | GET | `/kardex/area/:areaId?itemId=&limit=` | Kardex central o por área |

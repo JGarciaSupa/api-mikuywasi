@@ -37,10 +37,12 @@ export interface MovementContext {
   skipBatches?: boolean;
   /** Anulación de un ingreso: la salida deshace su efecto en el costo promedio */
   revertEntry?: boolean;
+  /** Baja de vencidos: consume primero los lotes vencidos (lo normal es FEFO con vencidos al final) */
+  expiredFirst?: boolean;
 }
 
 /** Movimientos internos: mueven stock entre áreas al costo vigente, no cambian el costo del insumo */
-const INTERNAL_MOVEMENTS = new Set(['transferencia', 'requerimiento']);
+const INTERNAL_MOVEMENTS = new Set(['transferencia', 'requerimiento', 'anulacion_transferencia', 'anulacion_requerimiento']);
 
 const sourceCols = (ctx: MovementContext) => ({
   sourceType: ctx.sourceType ?? null,
@@ -135,11 +137,26 @@ async function assertAreaNotInCount(db: TenantDb, areaId: number, documentType: 
   }
 }
 
+/**
+ * Bloquea el saldo (insumo, área) y el insumo ANTES de leer kardex, saldo o costo: así dos
+ * movimientos simultáneos del mismo insumo se ejecutan uno tras otro. Si el saldo aún no existe se
+ * crea en cero (sin esto el FOR UPDATE no bloqueaba nada y dos primeras ventas chocaban).
+ */
+async function lockStock(db: TenantDb, branchId: number, itemId: number, areaId: number) {
+  await db.insert(stockSnapshot)
+    .values({ branchId, itemId, areaId, currentStock: '0', avgPrice: '0', totalValue: '0' })
+    .onConflictDoNothing();
+  await db.select({ id: stockSnapshot.id }).from(stockSnapshot)
+    .where(and(eq(stockSnapshot.itemId, itemId), eq(stockSnapshot.areaId, areaId))).for('update');
+  await db.select({ id: items.id }).from(items).where(eq(items.id, itemId)).for('update');
+}
+
 /** Ingreso de stock (compras, requerimientos atendidos, transferencias destino, ajuste positivo) */
 export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
   const db = tx ?? getTenantDb();
   const area = await getArea(db, ctx.areaId);
   await assertAreaNotInCount(db, ctx.areaId, ctx.documentType);
+  await lockStock(db, ctx.branchId, ctx.itemId, ctx.areaId);
   const item = await getItem(db, ctx.itemId);
   const qty = roundQty(ctx.qty);
   if (qty <= 0) throw new Error('La cantidad de ingreso debe ser mayor a cero');
@@ -242,6 +259,12 @@ export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
     .values({ itemId: ctx.itemId, areaId: ctx.areaId, isActive: true })
     .onConflictDoNothing();
 
+  // Perecibles: un ingreso que no es compra (reposición de venta, anulación de salida, traslado,
+  // producción, porción) también necesita lote, o los lotes dejan de cuadrar con el saldo
+  if (item.expiryDays > 0 && !PURCHASE_TYPES.has(ctx.documentType) && ctx.sourceType !== 'purchase') {
+    await createReentryBatch(db, ctx.itemId, ctx.areaId, qty, item.expiryDays);
+  }
+
   return { qty, unitPrice, newAvg: isCentral ? newGlobalAvg : finalSnapAvg };
 }
 
@@ -250,6 +273,7 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
   const db = tx ?? getTenantDb();
   const area = await getArea(db, ctx.areaId);
   await assertAreaNotInCount(db, ctx.areaId, ctx.documentType);
+  await lockStock(db, ctx.branchId, ctx.itemId, ctx.areaId);
   const item = await getItem(db, ctx.itemId);
   const qty = roundQty(ctx.qty);
   if (qty <= 0) throw new Error('La cantidad de salida debe ser mayor a cero');
@@ -340,7 +364,7 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
   await upsertStockSnapshot(db, ctx.branchId, ctx.itemId, ctx.areaId, -qty, toNum(snap?.avgPrice) || globalAvg);
 
   // Anular un ingreso deshace su efecto en el costo promedio del insumo
-  if (ctx.revertEntry) {
+  if (ctx.revertEntry && !INTERNAL_MOVEMENTS.has(ctx.documentType)) {
     const globalAfter = await getGlobalStock(db, ctx.itemId);
     if (globalAfter > 0) {
       const reverted = roundMoney(Math.max(0, ((globalAfter + qty) * globalAvg - qty * unitPrice) / globalAfter));
@@ -350,14 +374,41 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
 
   // FIFO en lotes si el artículo es perecible
   if (item.expiryDays > 0 && !ctx.skipBatches) {
-    await consumeBatchesFefo(db, ctx.itemId, ctx.areaId, qty);
+    await consumeBatchesFefo(db, ctx.itemId, ctx.areaId, qty, ctx.expiredFirst);
   }
 
   const stockAfter = roundQty(available - qty);
   return { qty, unitPrice, exitValue, stockAfter, negativeStock: stockAfter < 0 };
 }
 
-async function consumeBatchesFefo(db: TenantDb, itemId: number, areaId: number, qty: number) {
+const PURCHASE_TYPES = new Set(['invoice', 'receipt', 'delivery_note']);
+
+/**
+ * Lote de un reingreso. Se le da el vencimiento más próximo que tenga hoy el insumo (criterio
+ * conservador: lo que vuelve suele ser lo más antiguo); si no hay lotes, hoy + días de vida.
+ */
+async function createReentryBatch(db: TenantDb, itemId: number, areaId: number, qty: number, expiryDays: number) {
+  const [row] = await db
+    .select({ expiry: sql<string | null>`MIN(${batches.expiryDate})::text` })
+    .from(batches)
+    .where(and(eq(batches.itemId, itemId), inArray(batches.status, ['active', 'expiring_soon', 'expired', 'depleted'])));
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date());
+  const fallback = new Date(`${today}T12:00:00Z`);
+  fallback.setUTCDate(fallback.getUTCDate() + expiryDays);
+  const expiry = row?.expiry && row.expiry >= today ? row.expiry : fallback.toISOString().slice(0, 10);
+  await db.insert(batches).values({
+    itemId,
+    areaId,
+    batchNumber: 'REINGRESO',
+    initialQty: String(qty),
+    currentQty: String(qty),
+    entryDate: today,
+    expiryDate: expiry,
+    status: 'active',
+  });
+}
+
+async function consumeBatchesFefo(db: TenantDb, itemId: number, areaId: number, qty: number, expiredFirst = false) {
   let remaining = qty;
   const activeBatches = await db
     .select()
@@ -371,7 +422,9 @@ async function consumeBatchesFefo(db: TenantDb, itemId: number, areaId: number, 
     )
     // FEFO: primero lo que vence antes (los vencidos al final: se dan de baja con una salida)
     .orderBy(
-      sql`CASE WHEN ${batches.expiryDate} < CURRENT_DATE THEN 1 ELSE 0 END`,
+      expiredFirst
+        ? sql`CASE WHEN ${batches.expiryDate} < CURRENT_DATE THEN 0 ELSE 1 END`
+        : sql`CASE WHEN ${batches.expiryDate} < CURRENT_DATE THEN 1 ELSE 0 END`,
       sql`${batches.expiryDate} ASC NULLS LAST`,
       asc(batches.entryDate),
     );

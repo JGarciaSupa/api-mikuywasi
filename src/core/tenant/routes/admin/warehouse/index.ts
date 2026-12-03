@@ -56,7 +56,7 @@ routes.get('/items/:id', catalog.getItem);
 routes.put('/items/:id', requirePermission('almacen', 'almacen.gestionar_insumos'), catalog.updateItem);
 routes.get('/areas/:areaId/items', catalog.listItemsByArea);
 routes.post('/items/:itemId/areas', catalog.assignItemArea);
-routes.delete('/items/:itemId/areas/:areaId', catalog.removeItemArea);
+routes.delete('/items/:itemId/areas/:areaId', requirePermission('almacen', 'almacen.gestionar_insumos'), catalog.removeItemArea);
 
 // ── Flujo 1 — Documentos de compra ───────────────────────────────────────────
 routes.get('/purchase-documents', movements.listPurchaseDocuments);
@@ -119,6 +119,19 @@ routes.post('/productions/:id/void', requirePermission('almacen', 'almacen.recet
 routes.get('/reorder-suggestions', planning.getReorderSuggestions);
 routes.post('/reorder-suggestions/requisition', requirePermission('almacen', 'almacen.requerimientos'), planning.createSuggestedRequisition);
 routes.put('/items/:itemId/areas/:areaId/reorder', requirePermission('almacen', 'almacen.gestionar_insumos'), planning.updateAreaReorder);
+
+// ── Órdenes de compra (recepción parcial con tolerancia) ─────────────────────
+const comprasPerm = requirePermission('almacen', 'almacen.compras');
+routes.get('/purchase-orders', planning.listPurchaseOrders);
+routes.get('/purchase-orders/:id', planning.getPurchaseOrder);
+routes.post('/purchase-orders', comprasPerm, planning.createPurchaseOrder);
+routes.post('/purchase-orders/:id/approve', comprasPerm, planning.approvePurchaseOrder);
+routes.post('/purchase-orders/:id/cancel', comprasPerm, planning.cancelPurchaseOrder);
+routes.post('/purchase-orders/:id/receive', comprasPerm, planning.receivePurchaseOrder);
+routes.post('/reorder-suggestions/purchase-order', comprasPerm, planning.createSuggestedPurchaseOrder);
+
+// ── Baja de lotes vencidos ───────────────────────────────────────────────────
+routes.post('/batches/write-off-expired', requirePermission('almacen', 'almacen.salidas'), planning.writeOffExpired);
 
 // ── Cierre mensual y costos ──────────────────────────────────────────────────
 routes.get('/periods', planning.listPeriodClosings);

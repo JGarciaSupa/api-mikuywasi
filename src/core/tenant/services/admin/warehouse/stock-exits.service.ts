@@ -3,6 +3,8 @@ import { stockExits, stockExitLines, items } from '../../../../../db/tenant/sche
 import { getTenantDb, type TenantDb } from '../../../../../utils/tenant-context';
 import { toNum } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
+import { lockDocumentStatus } from './shared/doc-lock';
+import { assertWholeQuantities } from './shared/whole-units';
 import { reverseSourceMovements } from './shared/stock-reversal.service';
 import { assertPeriodOpen } from './periods.service';
 import { applyStockExit } from './shared/stock-movement.service';
@@ -38,6 +40,7 @@ export async function createStockExit(
   actor?: AuditActor
 ) {
   const db = getTenantDb();
+  await assertWholeQuantities(db, lines.map((l) => ({ itemId: l.itemId, qty: l.exitQty })));
 
   return db.transaction(async (tx) => {
     const [doc] = await tx.insert(stockExits).values({ ...header, status: 'draft' }).returning();
@@ -80,6 +83,7 @@ export async function voidStockExit(id: number, actor?: AuditActor) {
   if (doc.status === 'voided') throw new Error('La salida ya está anulada');
   // Procesado: se anula con movimiento inverso en el kardex (antes no se podía)
   const [voided] = await db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'stock_exits', id, [doc.status], 'La salida');
     if (doc.status === 'processed') {
       await assertPeriodOpen(tx, doc.processedAt, 'anular un documento procesado en un periodo cerrado');
       await reverseSourceMovements(tx, {
@@ -110,7 +114,7 @@ export async function voidStockExit(id: number, actor?: AuditActor) {
   return voided;
 }
 
-export async function processStockExit(id: number, actor?: AuditActor) {
+export async function processStockExit(id: number, actor?: AuditActor, opts: { expiredFirst?: boolean } = {}) {
   const db = getTenantDb();
   const doc = await getExitWithLines(id);
   if (!doc) throw new Error('Salida no encontrada');
@@ -119,6 +123,7 @@ export async function processStockExit(id: number, actor?: AuditActor) {
   const docNumber = `SX-${id}`;
 
   return db.transaction(async (tx) => {
+    await lockDocumentStatus(tx, 'stock_exits', id, ['draft'], 'La salida');
     for (const line of doc.lines) {
       const qty = toNum(line.exitQty);
       if (qty <= 0) continue;
@@ -133,6 +138,7 @@ export async function processStockExit(id: number, actor?: AuditActor) {
           qty,
           unitPrice: toNum(line.costValue) / (qty || 1) || toNum(item?.avgPrice),
           documentType: 'salida',
+          expiredFirst: opts.expiredFirst,
           documentNumber: docNumber,
           sourceType: 'exit', sourceId: id,
           originDest: doc.concept ?? doc.exitType,

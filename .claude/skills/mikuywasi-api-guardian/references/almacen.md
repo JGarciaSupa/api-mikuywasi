@@ -138,6 +138,35 @@ Las lecturas y los maestros (categorías, áreas, proveedores, unidades, crear i
     - `assertPeriodOpen` bloquea compras con fecha de ingreso en un mes cerrado y la anulación de documentos procesados en él;
     - se reabre solo el último mes.
   - Recalcular costo promedio desde el kardex (vista previa y aplicar), en lugar de un recálculo automático: el kardex se ordena por hora de registro y no por fecha de documento, así que no hay movimientos "con fecha pasada" que reordenar.
+- **Fase 4 (hecha 2026-12-03, migración 0115), con lo que faltaba del cuadro de ERPNext:**
+  - Órdenes de compra (`purchase-orders.service.ts`):
+    - borrador → aprobada → parcial → recibida (o cerrada/cancelada);
+    - recepción con documentos de compra que nacen de la orden (`purchase_order_id`, `order_line_id`);
+    - tolerancia `over_receipt_allowance_pct` (5 % por defecto);
+    - anular la recepción descuenta lo recibido;
+    - la reposición cuenta lo pendiente de las órdenes;
+    - orden de compra sugerida para el central con el último precio de compra.
+  - Unidades enteras: `measurement_units.must_be_whole` y `assertWholeQuantities` en compras, órdenes, requerimientos, traslados, salidas y porciones.
+  - Reposición automática diaria (`src/jobs/warehouse-daily.ts`, 6:00 Lima): con `auto_reorder=true` crea un requerimiento en borrador por área y día. Recalcula los estados de los lotes. Se apaga con `WAREHOUSE_DAILY_JOB=false`. **No** se usa `src/jobs/index.ts`: su limpieza de tokens llama `getTenantDb()` fuera de contexto.
+  - Baja de vencidos (`writeOffExpiredBatches`): crea una salida `write_off` que consume los lotes vencidos (`expiredFirst`).
+- **Correcciones de la revisión (2026-12-03):**
+  - Descarga:
+    - `syncOrderDischarge` lee el pedido después del advisory lock;
+    - un pedido `cancelled` siempre queda en cero;
+    - las líneas guardan `order_item_id`/`order_item_qty` y un ítem ya vendido conserva su receta y solo se escala (`FrozenDischargeLine`).
+  - Dividir cuenta (`order-splits`) copia los extras.
+  - `lockDocumentStatus` en todo process/void/close (doble clic).
+  - `lockStock` (saldo + insumo `FOR UPDATE`, creando el saldo en 0) antes de leer el kardex.
+  - Conteo con marca `adjustment_lines.counted`, un solo conteo abierto por área y saldo bloqueado al cerrar.
+  - Requerimiento al central de su sucursal (`findCentralArea`).
+  - Lotes de reingreso (`REINGRESO`) para perecibles en entradas que no son compra.
+  - `INTERNAL_MOVEMENTS` igual en vivo y en el recálculo.
+  - Fechas Lima en `waste_log` y en los lotes.
+  - Permiso en `DELETE /items/:id/areas/:areaId`.
+  - Descarga manual con bloqueo y `allowNegative`.
+- **Quedan como decisión:**
+  - Kardex físico en dos tablas (se lee unificado con `stock_ledger`).
+  - Recálculo de costos manual (el kardex se ordena por hora de registro).
 - **Reportes (hecho 2026-12-03, `reports.service.ts`, permiso `almacen.kardex`):**
   - stock valorizado a una fecha;
   - teórico vs real (ventas + bajas + diferencia de inventario);

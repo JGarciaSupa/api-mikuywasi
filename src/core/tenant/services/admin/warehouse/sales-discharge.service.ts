@@ -45,9 +45,28 @@ export interface DischargeSkipReason {
   reason: string;
 }
 
-/** Calcula líneas de descarga a partir de un pedido (cualquier estado activo) */
-export async function buildDischargeFromOrder(orderId: string) {
-  const db = getTenantDb();
+/** Línea ya descontada de un ítem del pedido (receta congelada al momento de la venta) */
+export interface FrozenDischargeLine {
+  itemId: number;
+  recipeId: number | null;
+  areaId: number | null;
+  qty: string;
+  unit: string | null;
+  avgPrice: string;
+  lineCost: string;
+  orderItemQty: number | null;
+}
+
+/**
+ * Calcula líneas de descarga a partir de un pedido (cualquier estado activo).
+ * `frozen`: líneas ya descontadas por ítem del pedido. Un ítem ya vendido conserva su receta de ese
+ * momento (solo se escala si cambia su cantidad); la receta actual se usa solo para ítems nuevos.
+ */
+export async function buildDischargeFromOrder(
+  orderId: string,
+  opts: { db?: TenantDb; frozen?: Map<number, FrozenDischargeLine[]> } = {},
+) {
+  const db = opts.db ?? getTenantDb();
   const [order] = await db.select().from(orders).where(eq(orders.id, orderId));
   if (!order) throw new Error('Pedido no encontrado');
 
@@ -60,11 +79,32 @@ export async function buildDischargeFromOrder(orderId: string) {
     avgPrice: number;
     lineCost: number;
     productionAreaId: number;
+    orderItemId: number | null;
+    orderItemQty: number | null;
   }[] = [];
   const skipped: DischargeSkipReason[] = [];
 
   for (const oi of oItems) {
     if (!oi.productId) continue;
+
+    const frozen = opts.frozen?.get(oi.id);
+    if (frozen?.length && frozen.every((f) => f.orderItemQty && f.orderItemQty > 0 && f.areaId)) {
+      const scale = toNum(oi.quantity) / frozen[0].orderItemQty!;
+      for (const f of frozen) {
+        calculated.push({
+          itemId: f.itemId,
+          recipeId: f.recipeId,
+          qty: roundQty(toNum(f.qty) * scale),
+          unit: f.unit ?? '',
+          avgPrice: toNum(f.avgPrice),
+          lineCost: roundMoney(toNum(f.lineCost) * scale),
+          productionAreaId: f.areaId!,
+          orderItemId: oi.id,
+          orderItemQty: toNum(oi.quantity),
+        });
+      }
+      continue;
+    }
 
     const [recipe] = await db
       .select()
@@ -128,12 +168,14 @@ export async function buildDischargeFromOrder(orderId: string) {
         avgPrice,
         lineCost: roundMoney(stockQty * avgPrice),
         productionAreaId: bra.areaId,
+        orderItemId: oi.id,
+        orderItemQty: toNum(oi.quantity),
       });
     }
 
     const extraLines = await buildExtrasDischargeLines(db, oi.id, bra.areaId);
     for (const el of extraLines) {
-      calculated.push({ ...el, recipeId: null, productionAreaId: bra.areaId });
+      calculated.push({ ...el, recipeId: null, productionAreaId: bra.areaId, orderItemId: oi.id, orderItemQty: toNum(oi.quantity) });
     }
   }
 
@@ -192,6 +234,8 @@ export async function processSalesDischarge(id: number, actor?: AuditActor) {
   const docNumber = `DV-${doc.orderId}`;
 
   await db.transaction(async (tx) => {
+    // Mismo bloqueo por pedido que la descarga automática
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`sales_discharge:${doc.orderId}`}))`);
     for (const line of doc.lines) {
       const recipeQty = toNum(line.qty);
       if (recipeQty <= 0) continue;
@@ -203,7 +247,7 @@ export async function processSalesDischarge(id: number, actor?: AuditActor) {
         throw new Error(`El insumo "${itemName}" no tiene un área de almacenamiento especificada en la descarga.`);
       }
 
-      const lineItem = await fetchItemWithUnits(db, line.itemId);
+      const lineItem = await fetchItemWithUnits(tx, line.itemId);
       const stockQty = toLedgerQty(lineItem, recipeQty, line.unit);
 
       await applyStockExit(
@@ -216,6 +260,7 @@ export async function processSalesDischarge(id: number, actor?: AuditActor) {
           documentType: 'descarga_venta',
           documentNumber: docNumber,
           sourceType: 'order', sourceId: doc.orderId,
+          allowNegative: true,
           originDest: `Pedido ${doc.orderId}`,
         },
         tx
@@ -319,19 +364,35 @@ export async function syncOrderDischarge(
   opts: { empty?: boolean } = {},
 ): Promise<OrderDischargeSyncResult> {
   const db = getTenantDb();
-  const [order] = await db.select().from(orders).where(eq(orders.id, orderId));
-  if (!order) throw new Error('Pedido no encontrado');
-
-  const built = opts.empty
-    ? { lines: [] as Awaited<ReturnType<typeof buildDischargeFromOrder>>['lines'], skipped: [] as DischargeSkipReason[] }
-    : await buildDischargeFromOrder(orderId);
-  // Los movimientos del pedido son posteriores a su creación (margen de un día por relojes)
-  const since = new Date(new Date(order.createdAt ?? Date.now()).getTime() - 24 * 60 * 60 * 1000);
   const warnings: string[] = [];
+  let skipped: DischargeSkipReason[] = [];
 
   const docId = await db.transaction(async (tx) => {
+    // Un pedido a la vez; el pedido y sus ítems se leen DESPUÉS del bloqueo (dos ediciones
+    // simultáneas no pueden dejar la descarga con una versión vieja del pedido)
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`sales_discharge:${orderId}`}))`);
+    const [order] = await tx.select().from(orders).where(eq(orders.id, orderId));
+    if (!order) throw new Error('Pedido no encontrado');
     const [existing] = await tx.select().from(salesDischarge).where(eq(salesDischarge.orderId, orderId));
+
+    // Líneas ya descontadas por ítem del pedido: conservan la receta con la que se vendieron
+    const frozen = new Map<number, FrozenDischargeLine[]>();
+    if (existing) {
+      const prevLines = await tx.select().from(salesDischargeLines).where(eq(salesDischargeLines.dischargeId, existing.id));
+      for (const l of prevLines) {
+        if (l.orderItemId == null) continue;
+        frozen.set(l.orderItemId, [...(frozen.get(l.orderItemId) ?? []), l]);
+      }
+    }
+
+    // Un pedido cancelado nunca queda con stock descontado
+    const empty = opts.empty || order.status === 'cancelled';
+    const built = empty
+      ? { lines: [] as Awaited<ReturnType<typeof buildDischargeFromOrder>>['lines'], skipped: [] as DischargeSkipReason[] }
+      : await buildDischargeFromOrder(orderId, { db: tx, frozen });
+    skipped = built.skipped;
+    // Los movimientos del pedido son posteriores a su creación (margen de un día por relojes)
+    const since = new Date(new Date(order.createdAt ?? Date.now()).getTime() - 24 * 60 * 60 * 1000);
 
     // Lo que el pedido necesita (unidad de kardex) por insumo y área
     const target = new Map<string, { qty: number; unitPrice: number; name: string }>();
@@ -384,10 +445,10 @@ export async function syncOrderDischarge(
             qty: -delta,
             unitPrice,
             documentType: 'reverso_descarga',
-            documentNumber: `${opts.empty ? 'DV-VOID' : 'DV-ADJ'}-${orderId}`,
+            documentNumber: `${empty ? 'DV-VOID' : 'DV-ADJ'}-${orderId}`,
             sourceType: 'order',
             sourceId: orderId,
-            originDest: opts.empty ? `Cancelación pedido ${orderId}` : `Pedido ${orderId} — ajuste por edición`,
+            originDest: empty ? `Cancelación pedido ${orderId}` : `Pedido ${orderId} — ajuste por edición`,
           },
           tx
         );
@@ -405,6 +466,8 @@ export async function syncOrderDischarge(
       unit: l.unit,
       avgPrice: String(l.avgPrice),
       lineCost: String(l.lineCost),
+      orderItemId: l.orderItemId,
+      orderItemQty: l.orderItemQty,
     }));
 
     let id: number;
@@ -459,7 +522,7 @@ export async function syncOrderDischarge(
     return id;
   });
 
-  return { discharge: docId ? await getDischargeWithLines(docId) : null, skipped: built.skipped, warnings };
+  return { discharge: docId ? await getDischargeWithLines(docId) : null, skipped, warnings };
 }
 
 /** Hook al crear un pedido — descuenta stock inmediatamente */
