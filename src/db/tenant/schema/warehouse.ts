@@ -349,7 +349,7 @@ export const inventoryAdjustments = pgTable('inventory_adjustments', {
 	code: varchar('code', { length: 30 }).notNull().unique(),
 	areaId: integer('area_id').notNull().references(() => storageAreas.id),
 	date: date('date').notNull().default(sql`CURRENT_DATE`),
-	status: varchar('status', { length: 20, enum: ['open', 'closed'] as const })
+	status: varchar('status', { length: 20, enum: ['open', 'closed', 'voided'] as const })
 		.notNull().default('open'),
 	createdBy: varchar('created_by', { length: 100 }),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
@@ -384,6 +384,9 @@ export const mainLedger = pgTable('main_ledger', {
 	documentType: varchar('document_type', { length: 50 }),
 	documentNumber: varchar('document_number', { length: 30 }),
 	originDest: varchar('origin_dest', { length: 100 }),
+	// Documento que generó el movimiento (purchase, transfer, exit, portioning, adjustment, requisition, order…)
+	sourceType: varchar('source_type', { length: 30 }),
+	sourceId: varchar('source_id', { length: 40 }),
 	entryQty: decimal('entry_qty', { precision: 12, scale: 3 }).notNull().default('0'),
 	exitQty: decimal('exit_qty', { precision: 12, scale: 3 }).notNull().default('0'),
 	entryPrice: decimal('entry_price', { precision: 12, scale: 4 }).notNull().default('0'),
@@ -398,6 +401,7 @@ export const mainLedger = pgTable('main_ledger', {
 	itemIdx: index('main_ledger_item_idx').on(table.itemId),
 	areaIdx: index('main_ledger_area_idx').on(table.areaId),
 	dateIdx: index('main_ledger_date_idx').on(table.recordedAt),
+	sourceIdx: index('main_ledger_source_idx').on(table.sourceType, table.sourceId),
 }));
 
 // Kardex por área de almacenamiento (segmentado).
@@ -410,9 +414,12 @@ export const areaLedger = pgTable('area_ledger', {
 	documentType: varchar('document_type', { length: 50 }),
 	documentNumber: varchar('document_number', { length: 30 }),
 	originDest: varchar('origin_dest', { length: 100 }),
+	sourceType: varchar('source_type', { length: 30 }),
+	sourceId: varchar('source_id', { length: 40 }),
 	entryQty: decimal('entry_qty', { precision: 12, scale: 3 }).notNull().default('0'),
 	exitQty: decimal('exit_qty', { precision: 12, scale: 3 }).notNull().default('0'),
 	entryPrice: decimal('entry_price', { precision: 12, scale: 4 }).notNull().default('0'),
+	exitPrice: decimal('exit_price', { precision: 12, scale: 4 }).notNull().default('0'),
 	entryValue: decimal('entry_value', { precision: 12, scale: 2 }).notNull().default('0'),
 	exitValue: decimal('exit_value', { precision: 12, scale: 2 }).notNull().default('0'),
 	currentStock: decimal('current_stock', { precision: 12, scale: 3 }).notNull().default('0'),
@@ -422,6 +429,7 @@ export const areaLedger = pgTable('area_ledger', {
 	itemIdx: index('area_ledger_item_idx').on(table.itemId),
 	areaIdx: index('area_ledger_area_idx').on(table.areaId),
 	dateIdx: index('area_ledger_date_idx').on(table.recordedAt),
+	sourceIdx: index('area_ledger_source_idx').on(table.sourceType, table.sourceId),
 }));
 
 // ==========================================
@@ -539,7 +547,7 @@ export const batches = pgTable('batches', {
 	currentQty: decimal('current_qty', { precision: 12, scale: 3 }).notNull(),
 	entryDate: date('entry_date').notNull().default(sql`CURRENT_DATE`),
 	expiryDate: date('expiry_date'),
-	status: varchar('status', { length: 20, enum: ['active', 'expiring_soon', 'expired', 'depleted'] as const })
+	status: varchar('status', { length: 20, enum: ['active', 'expiring_soon', 'expired', 'depleted', 'voided'] as const })
 		.notNull().default('active'),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({

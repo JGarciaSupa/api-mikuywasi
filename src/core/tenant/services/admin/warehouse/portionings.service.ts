@@ -6,8 +6,9 @@ import {
   wasteLog,
 } from '@/db/tenant/schema';
 import { getTenantDb } from '@/utils/tenant-context';
-import { toNum, roundQty, roundMoney, weightedAveragePrice } from './shared/numbers';
+import { toNum, roundQty, roundMoney } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
+import { reverseSourceMovements } from './shared/stock-reversal.service';
 import { applyStockEntry, applyStockExit } from './shared/stock-movement.service';
 import { fetchItemWithUnits } from './shared/item-select';
 import type { AuditActor } from './types';
@@ -94,13 +95,21 @@ export async function voidPortioning(id: number, actor?: AuditActor) {
   const doc = await getPortioningWithLines(id);
   if (!doc) throw new Error('Porcionamiento no encontrado');
   if (doc.status === 'voided') throw new Error('El porcionamiento ya está anulado');
-  if (doc.status === 'processed') throw new Error('No se puede anular un porcionamiento ya procesado');
-
-  const [voided] = await db
-    .update(portionings)
-    .set({ status: 'voided' })
-    .where(eq(portionings.id, id))
-    .returning();
+  // Procesado: se anula con movimiento inverso en el kardex (antes no se podía)
+  const [voided] = await db.transaction(async (tx) => {
+    if (doc.status === 'processed') {
+      await reverseSourceMovements(tx, {
+        sourceType: 'portioning',
+        sourceId: id,
+        legacy: { documentType: 'porcionamiento', documentNumber: `PC-${id}`, processedAt: doc.processedAt ?? null },
+        voidDocumentType: 'anulacion_porcionamiento',
+        voidDocumentNumber: `ANUL-PC-${id}`,
+        originDest: `Anulación porcionamiento PC-${id}`,
+      });
+      await tx.delete(wasteLog).where(eq(wasteLog.portioningId, id));
+    }
+    return tx.update(portionings).set({ status: 'voided' }).where(eq(portionings.id, id)).returning();
+  });
 
   await writeAuditLog({
     tableName: 'portionings',
@@ -127,7 +136,7 @@ export async function processPortioning(id: number, actor?: AuditActor) {
   const docNumber = `PC-${id}`;
 
   return db.transaction(async (tx) => {
-    const source = await fetchItemWithUnits(db, doc.sourceItemId);
+    const source = await fetchItemWithUnits(tx, doc.sourceItemId);
     const inputQty = toNum(doc.inputQty);
     const sourcePrice = toNum(source?.avgPrice);
 
@@ -140,6 +149,7 @@ export async function processPortioning(id: number, actor?: AuditActor) {
         unitPrice: sourcePrice,
         documentType: 'porcionamiento',
         documentNumber: docNumber,
+        sourceType: 'portioning', sourceId: id,
         originDest: 'Porcionamiento origen',
       },
       tx
@@ -158,19 +168,13 @@ export async function processPortioning(id: number, actor?: AuditActor) {
           unitPrice: linePrice,
           documentType: 'porcionamiento',
           documentNumber: docNumber,
+          sourceType: 'portioning', sourceId: id,
           originDest: `Derivado de artículo ${doc.sourceItemId}`,
         },
         tx
       );
-
-      const target = await fetchItemWithUnits(db, line.targetItemId);
-      const newAvg = weightedAveragePrice(
-        toNum(target?.currentStock),
-        toNum(target?.avgPrice),
-        qty,
-        linePrice
-      );
-      await tx.update(items).set({ avgPrice: String(newAvg), updatedAt: new Date() }).where(eq(items.id, line.targetItemId));
+      // El costo promedio de la porción ya lo actualiza applyStockEntry (antes se recalculaba otra
+      // vez aquí con el stock leído fuera de la transacción y quedaba ponderado dos veces)
     }
 
     const waste = toNum(doc.waste);

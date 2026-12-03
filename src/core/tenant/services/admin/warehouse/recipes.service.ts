@@ -1,7 +1,9 @@
 import { eq, asc, and, desc, inArray } from 'drizzle-orm';
-import { recipes, recipeLines, products, items, branchRecipeAreas, branches } from '../../../../../db/tenant/schema';
+import { alias } from 'drizzle-orm/pg-core';
+import { recipes, recipeLines, products, items, branchRecipeAreas, branches, measurementUnits } from '../../../../../db/tenant/schema';
 import { getTenantDb } from '../../../../../utils/tenant-context';
-import { toNum, roundMoney } from './shared/numbers';
+import { toNum, roundMoney, roundQty } from './shared/numbers';
+import { toLedgerQty } from './shared/units';
 
 async function getRecipeWithLines(id: number, branchId = 1) {
   const db = getTenantDb();
@@ -18,16 +20,30 @@ async function getRecipeWithLines(id: number, branchId = 1) {
     ).limit(1);
   }
 
-  const lines = await db
+  const lu = alias(measurementUnits, 'lu');
+  const rows = await db
     .select({
       line: recipeLines,
       itemCode: items.code,
       itemDescription: items.shortDescription,
       itemAvgPrice: items.avgPrice,
+      conversionFactor: items.conversionFactor,
+      costUnitId: items.costUnitId,
+      ledgerUnitId: items.ledgerUnitId,
+      ledgerUnit: lu.code,
     })
     .from(recipeLines)
     .innerJoin(items, eq(recipeLines.itemId, items.id))
+    .leftJoin(lu, eq(items.ledgerUnitId, lu.id))
     .where(eq(recipeLines.recipeId, id));
+
+  // Costo por línea en unidad de kardex (el promedio es por unidad de kardex: 200 g × S/ 50 el kg
+  // = S/ 10, no S/ 10 000) y con el rendimiento, igual que la descarga por venta.
+  const yieldFactor = (toNum(recipe.yieldPct) || 100) / 100;
+  const lines = rows.map(({ conversionFactor, costUnitId, ledgerUnitId, ledgerUnit, ...row }) => {
+    const ledgerQty = toLedgerQty({ conversionFactor, costUnitId, ledgerUnitId, ledgerUnit }, toNum(row.line.qty), row.line.unit) / yieldFactor;
+    return { ...row, ledgerQty: roundQty(ledgerQty), lineCost: roundMoney(ledgerQty * toNum(row.itemAvgPrice)) };
+  });
 
   let producedItemName = null;
   if (recipe.producedItemId) {
@@ -83,11 +99,7 @@ export async function getRecipeById(id: number, branchId = 1) {
   const recipe = await getRecipeWithLines(id, branchId);
   if (!recipe) return null;
 
-  const cost = recipe.lines.reduce((sum, row) => {
-    const qty = toNum(row.line.qty);
-    const price = toNum(row.itemAvgPrice);
-    return sum + qty * price;
-  }, 0);
+  const cost = recipe.lines.reduce((sum, row) => sum + row.lineCost, 0);
 
   let salePrice = 0;
   let productName = undefined;

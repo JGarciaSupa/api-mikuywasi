@@ -4,10 +4,13 @@ import {
   purchaseDocumentLines,
   suppliers,
   storageAreas,
+  batches,
+  purchasePriceHistory,
 } from '../../../../../db/tenant/schema';
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { toNum, roundMoney } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
+import { reverseSourceMovements } from './shared/stock-reversal.service';
 import {
   applyStockEntry,
   createBatchFromPurchase,
@@ -179,7 +182,9 @@ export async function processPurchaseDocument(id: number, actor?: AuditActor) {
   return db.transaction(async (tx) => {
     for (const line of doc.lines) {
       const qty = toNum(line.qty);
-      const unitPrice = roundMoney(toNum(line.lineTotal) / (qty || 1));
+      // El kardex va en soles: una compra en otra moneda se convierte con su tipo de cambio
+      const rate = doc.currency && doc.currency !== 'PEN' ? toNum(doc.exchangeRate) || 1 : 1;
+      const unitPrice = roundMoney((toNum(line.lineTotal) / (qty || 1)) * rate);
 
       await applyStockEntry(
         {
@@ -190,6 +195,7 @@ export async function processPurchaseDocument(id: number, actor?: AuditActor) {
           unitPrice,
           documentType: doc.documentType,
           documentNumber: docNumber,
+          sourceType: 'purchase', sourceId: id,
           originDest: `Proveedor #${doc.supplierId}`,
         },
         tx
@@ -247,16 +253,32 @@ export async function voidPurchaseDocument(id: number, actor?: AuditActor) {
   const db = getTenantDb();
   const doc = await getDocumentWithLines(id);
   if (!doc) throw new Error('Documento no encontrado');
-  if (doc.status === 'processed') {
-    throw new Error('Los documentos procesados no se anulan desde este endpoint; use desprocesar en una versión futura');
-  }
   if (doc.status === 'voided') throw new Error('El documento ya está anulado');
 
-  const [voided] = await db
-    .update(purchaseDocuments)
-    .set({ status: 'voided' })
-    .where(eq(purchaseDocuments.id, id))
-    .returning();
+  // Procesado: movimiento inverso en el kardex. Si algún insumo ya se usó, se rechaza.
+  const [voided] = await db.transaction(async (tx) => {
+    if (doc.status === 'processed') {
+      const docNumber = `${doc.series}-${doc.sequential}`;
+      await reverseSourceMovements(tx, {
+        sourceType: 'purchase',
+        sourceId: id,
+        legacy: {
+          documentType: doc.documentType,
+          documentNumber: docNumber,
+          processedAt: doc.processedAt ?? null,
+          originDest: `Proveedor #${doc.supplierId}`,
+        },
+        voidDocumentType: 'anulacion_compra',
+        voidDocumentNumber: `ANUL-${docNumber}`.slice(0, 30),
+        originDest: `Anulación compra ${docNumber}`,
+        skipBatches: true,
+      });
+      // Sus lotes y su precio en el historial dejan de contar
+      await tx.update(batches).set({ currentQty: '0', status: 'voided' }).where(eq(batches.documentId, id));
+      await tx.delete(purchasePriceHistory).where(eq(purchasePriceHistory.documentId, id));
+    }
+    return tx.update(purchaseDocuments).set({ status: 'voided' }).where(eq(purchaseDocuments.id, id)).returning();
+  });
 
   await writeAuditLog({
     tableName: 'purchase_documents',

@@ -8,6 +8,7 @@ import {
 import { getTenantDb } from '@/utils/tenant-context';
 import { toNum, roundQty, roundMoney } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
+import { reverseSourceMovements } from './shared/stock-reversal.service';
 import {
   applyStockEntry,
   applyStockExit,
@@ -158,6 +159,7 @@ export async function closeInventoryAdjustment(id: number, actor?: AuditActor) {
             unitPrice: price,
             documentType: 'ajuste_inventario',
             documentNumber: docNumber,
+            sourceType: 'adjustment', sourceId: id,
             originDest: 'Cierre de inventario',
           },
           tx
@@ -172,6 +174,7 @@ export async function closeInventoryAdjustment(id: number, actor?: AuditActor) {
             unitPrice: price,
             documentType: 'ajuste_inventario',
             documentNumber: docNumber,
+            sourceType: 'adjustment', sourceId: id,
             originDest: 'Cierre de inventario',
           },
           tx
@@ -203,4 +206,44 @@ export async function closeInventoryAdjustment(id: number, actor?: AuditActor) {
 
     return getAdjustmentWithLines(id, tx);
   });
+}
+
+/**
+ * Anula un ajuste cerrado con movimiento inverso: el área vuelve al stock que tenía antes del cierre
+ * (si un faltante ajustado ya se repuso, o un sobrante ya se consumió, se rechaza indicando el insumo).
+ */
+export async function voidInventoryAdjustment(id: number, actor?: AuditActor) {
+  const db = getTenantDb();
+  const adj = await getAdjustmentWithLines(id);
+  if (!adj) throw new Error('Ajuste no encontrado');
+  if (adj.status === 'voided') throw new Error('El ajuste ya está anulado');
+
+  const [voided] = await db.transaction(async (tx) => {
+    if (adj.status === 'closed') {
+      await reverseSourceMovements(tx, {
+        sourceType: 'adjustment',
+        sourceId: id,
+        legacy: { documentType: 'ajuste_inventario', documentNumber: adj.code, processedAt: adj.processedAt ?? null },
+        voidDocumentType: 'anulacion_ajuste',
+        voidDocumentNumber: `ANUL-${adj.code}`.slice(0, 30),
+        originDest: `Anulación ajuste ${adj.code}`,
+      });
+    }
+    return tx.update(inventoryAdjustments).set({ status: 'voided' }).where(eq(inventoryAdjustments.id, id)).returning();
+  });
+
+  await writeAuditLog({
+    tableName: 'inventory_adjustments',
+    operation: 'VOID',
+    recordId: id,
+    beforeData: adj,
+    afterData: voided,
+    userId: actor?.userId,
+    userName: actor?.userName,
+    module: 'ajuste_inventarios',
+    description: `Anuló ajuste ${adj.code} — Área ${adj.areaId}`,
+    ipAddress: actor?.ip,
+  });
+
+  return voided;
 }

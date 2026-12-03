@@ -19,15 +19,7 @@ Referencia obligatoria antes de tocar `services/admin/warehouse/*`, la descarga 
   - `area_ledger`: el resto de áreas. No tiene `exit_price`.
   - Ambos se ordenan por `id` y `recorded_at = now()`. La fecha del documento no ordena nada.
 - **Costo:**
-  - `items.avg_price` es el promedio global, pero solo lo actualizan las entradas a áreas **centrales**. Las compras a otras áreas solo cambian el promedio del área y del snapshot.
-  - El tipo de cambio de la compra (`exchange_rate`) **no se aplica**: una compra en USD entra al kardex en dólares.
-  - Recetas: el costo es Σ `qty × avg_price`, **sin convertir unidades** (`recipes.service.ts`).
-- **Conversión de unidades con dos criterios distintos:**
-  - Descarga (`sales-discharge.service.ts`, `lineStockQty`): convierte cuando la unidad de kardex difiere de la de costo y la unidad de la línea no es la de kardex.
-  - Validación previa de stock (`client/tenant.service.ts validateOrderStockBeforeCreate`): convierte solo si `recipe_lines.is_cost`.
-- **Anulación:**
-  - Solo la descarga por venta se revierte con movimiento inverso.
-  - Compras, traslados, salidas, porcionamientos y ajustes **procesados no se pueden anular**.
+  - *(Corregido en Fase 1: promedio en áreas no centrales, tipo de cambio, costo de receta con conversión, conversión única, anulación de documentos procesados.)*
 - **Funciones a medias:**
   - `items.min_stock` existe pero nada lo usa.
   - `system_settings.costing_method` y `active_period` no se leen.
@@ -39,6 +31,35 @@ Referencia obligatoria antes de tocar `services/admin/warehouse/*`, la descarga 
   - `branchId` llega por query o body y no se valida contra el usuario.
   - `/stock-snapshot` sin `areaId` devuelve todas las sucursales. El admin siempre manda `areaId`.
 - **Admin:** la sección Almacén del sidebar está comentada. Lotes y mermas no tienen pantalla.
+
+## Kardex con origen y anulaciones (desde 2026-12-03)
+
+- **Origen de cada movimiento.** `applyStockEntry` / `applyStockExit` reciben `sourceType` + `sourceId` y los guardan:
+
+  | Documento | `sourceType` |
+  |---|---|
+  | Compra | `purchase` |
+  | Requerimiento | `requisition` |
+  | Traslado | `transfer` |
+  | Salida | `exit` |
+  | Porcionamiento | `portioning` |
+  | Ajuste | `adjustment` |
+  | Pedido | `order` |
+
+  Un movimiento nuevo **siempre** lleva su origen. La anulación usa `<tipo>_void`.
+- **`reverseSourceMovements(tx, …)`:** registra el contrario de cada movimiento del documento.
+  - Un ingreso se revierte con una salida sin negativo; si el insumo ya se usó, se rechaza y nombra el insumo.
+  - Una salida se revierte con un ingreso al costo con que salió.
+  - Anular un ingreso deshace su efecto en el costo promedio (`revertEntry`).
+  - Para movimientos anteriores a 0112 busca por tipo, número y hora de proceso (`legacy`).
+- **Compra anulada:** sus lotes quedan `voided` y se borra su fila del historial de precios.
+- **Porcionamiento anulado:** se borra su merma (`waste_log`).
+- **Costo promedio:**
+  - Toda entrada externa actualiza `items.avg_price`, también en áreas no centrales.
+  - Traslados y requerimientos (`INTERNAL_MOVEMENTS`) no lo cambian.
+  - Las compras en otra moneda se convierten con su `exchange_rate`.
+- **Costo de receta:** `getRecipeById` devuelve `lineCost` y `ledgerQty` por línea, con la cantidad convertida con `toLedgerQty` y dividida por el rendimiento.
+- **Pendiente:** el kardex sigue en dos tablas físicas; `stock_ledger` es la vista unificada para leer y reportar.
 
 ## Descarga por venta (desde 2026-12-03)
 
@@ -87,12 +108,12 @@ Las lecturas y los maestros (categorías, áreas, proveedores, unidades, crear i
   - venta sin stock que sí descuenta;
   - bloqueo por fila;
   - permisos en las rutas que mueven stock.
-- **Fase 1:**
-  - kardex único con origen del movimiento;
-  - anulación con movimiento inverso en todos los documentos;
-  - conversión de unidades en un solo helper (compra, receta, descarga y validación);
-  - promedio ponderado correcto (también en áreas no centrales) y tipo de cambio;
-  - mostrar el menú Almacén.
+- **Fase 1 (hecha 2026-12-03, migración 0112):**
+  - kardex con origen (`source_type`/`source_id` en ambos kardex) y vista unificada `stock_ledger`;
+  - anulación con movimiento inverso en compras, requerimientos, traslados, salidas, porcionamientos y ajustes (`shared/stock-reversal.service.ts`);
+  - conversión de unidades en un solo helper (`shared/units.ts`, `toLedgerQty`) para receta, costo de receta, descarga y validación;
+  - promedio ponderado también en áreas no centrales y tipo de cambio en compras;
+  - menú Almacén visible.
 - **Fase 2:**
   - mínimos por área con requerimiento sugerido (cocina ← central ← compra), usando el proyectado;
   - recepción de compra con tolerancia de peso;

@@ -99,6 +99,7 @@ routes.get('/inventory-adjustments/:id', movements.getAdjustment);
 routes.post('/inventory-adjustments/open', requirePermission('almacen', 'almacen.ajustes_inventario'), validateOpenAdjustment, movements.openAdjustment);
 routes.patch('/inventory-adjustments/:id/lines', requirePermission('almacen', 'almacen.ajustes_inventario'), validateUpdateAdjustmentLines, movements.updateAdjustmentLines);
 routes.post('/inventory-adjustments/:id/close', requirePermission('almacen', 'almacen.ajustes_inventario'), movements.closeAdjustment);
+routes.post('/inventory-adjustments/:id/void', requirePermission('almacen', 'almacen.ajustes_inventario'), movements.voidAdjustment);
 
 // ── Flujo 7 — Recetas ────────────────────────────────────────────────────────
 routes.get('/recipes', recipesLedger.listRecipes);

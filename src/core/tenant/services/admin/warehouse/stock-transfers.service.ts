@@ -8,6 +8,7 @@ import {
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { toNum } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
+import { reverseSourceMovements } from './shared/stock-reversal.service';
 import { applyStockEntry, applyStockExit } from './shared/stock-movement.service';
 import type { AuditActor } from './types';
 
@@ -102,13 +103,20 @@ export async function voidStockTransfer(id: number, actor?: AuditActor) {
   const tr = await getTransferWithLines(id);
   if (!tr) throw new Error('Transferencia no encontrada');
   if (tr.status === 'voided') throw new Error('La transferencia ya está anulada');
-  if (tr.status === 'processed') throw new Error('No se puede anular una transferencia ya procesada');
-
-  const [voided] = await db
-    .update(stockTransfers)
-    .set({ status: 'voided' })
-    .where(eq(stockTransfers.id, id))
-    .returning();
+  // Procesado: se anula con movimiento inverso en el kardex (antes no se podía)
+  const [voided] = await db.transaction(async (tx) => {
+    if (tr.status === 'processed') {
+      await reverseSourceMovements(tx, {
+        sourceType: 'transfer',
+        sourceId: id,
+        legacy: { documentType: 'transferencia', documentNumber: `TR-${id}`, processedAt: tr.processedAt ?? null },
+        voidDocumentType: 'anulacion_transferencia',
+        voidDocumentNumber: `ANUL-TR-${id}`,
+        originDest: `Anulación transferencia TR-${id}`,
+      });
+    }
+    return tx.update(stockTransfers).set({ status: 'voided' }).where(eq(stockTransfers.id, id)).returning();
+  });
 
   await writeAuditLog({
     tableName: 'stock_transfers',
@@ -151,6 +159,7 @@ export async function processStockTransfer(id: number, actor?: AuditActor) {
           unitPrice: price,
           documentType: 'transferencia',
           documentNumber: docNumber,
+          sourceType: 'transfer', sourceId: id,
           originDest: `→ Área ${tr.targetAreaId}`,
         },
         tx
@@ -165,6 +174,7 @@ export async function processStockTransfer(id: number, actor?: AuditActor) {
           unitPrice: price,
           documentType: 'transferencia',
           documentNumber: docNumber,
+          sourceType: 'transfer', sourceId: id,
           originDest: `← Área ${tr.sourceAreaId}`,
         },
         tx

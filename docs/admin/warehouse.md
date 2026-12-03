@@ -122,6 +122,17 @@ Ver también: [`gastropro360_flujos.md`](../../gastropro360_flujos.md) (flujos e
 
 ---
 
+## Anular documentos procesados (desde 2026-12-03)
+
+`POST …/:id/void` en compras, requerimientos, traslados, salidas y porcionamientos, y `POST /inventory-adjustments/:id/void` en ajustes cerrados.
+
+- **Cómo anula:** si el documento ya movió stock, registra el movimiento inverso en el kardex. Los movimientos de la anulación usan el tipo `anulacion_<doc>` y el número `ANUL-<número>`.
+- **Cuándo se rechaza (400):** si un insumo que ingresó ya se usó, con el mensaje `No se puede anular: "<insumo>" ya se usó…`.
+- **Origen:** cada movimiento guarda `source_type`/`source_id`.
+- **Kardex unificado:** la vista `stock_ledger` une los dos kardex para consultas y reportes.
+- **Compras en otra moneda:** entran en soles con su tipo de cambio.
+- **Costo de receta:** convierte la unidad de receta a la de kardex (200 g a S/ 50 el kg = S/ 10) y aplica el rendimiento. Cada línea trae `lineCost`.
+
 ## Consultas
 
 | GET | `/kardex/area/:areaId?itemId=&limit=` | Kardex central o por área |
