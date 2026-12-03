@@ -1,4 +1,4 @@
-import { eq, and, desc, ilike, count, sql, isNull } from 'drizzle-orm';
+import { eq, and, desc, ilike, count, sql, isNull, inArray, gte } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   salesDischarge,
@@ -12,9 +12,11 @@ import {
   products,
   storageAreas,
   measurementUnits,
+  mainLedger,
+  areaLedger,
 } from '../../../../../db/tenant/schema';
 import { buildExtrasDischargeLines } from './extras.service';
-import { getTenantDb } from '../../../../../utils/tenant-context';
+import { getTenantDb, type TenantDb } from '../../../../../utils/tenant-context';
 import { toNum, roundMoney, roundQty } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
 import { applyStockExit, applyStockEntry } from './shared/stock-movement.service';
@@ -249,83 +251,227 @@ export async function processSalesDischarge(id: number, actor?: AuditActor) {
   return getDischargeWithLines(id);
 }
 
-/** Hook para invocar al crear un pedido — descuenta stock inmediatamente */
-export async function autoDischargeOnOrderCreated(
-  orderId: string,
-  actor?: AuditActor
-): Promise<{ discharge: Awaited<ReturnType<typeof processSalesDischarge>> | null; skipped: DischargeSkipReason[] }> {
-  const built = await buildDischargeFromOrder(orderId);
+// ── Descarga automática de un pedido ─────────────────────────────────────────
+//
+// Una sola regla para crear, editar, mover, anular ítems y cancelar: la descarga del pedido
+// debe quedar igual a lo que el pedido necesita HOY según sus ítems vigentes y recetas.
+// Lo ya descontado se lee del kardex (movimientos DV-/DV-ADJ-/DV-VOID- del pedido), así que
+// se corrige cualquier diferencia previa y nunca se descuenta dos veces. Una fila de
+// sales_discharge por pedido (orderId UNIQUE): se reutiliza en lugar de fallar con "Ya existe".
 
-  if (!built.lines.length) {
-    return { discharge: null, skipped: built.skipped };
-  }
+const dischargeDocNumbers = (orderId: string) => [`DV-${orderId}`, `DV-ADJ-${orderId}`, `DV-VOID-${orderId}`];
 
-  const areaId = built.lines[0].productionAreaId;
-  const created = await createSalesDischargeFromOrder(orderId, areaId, actor);
-  if (!created.discharge) {
-    return { discharge: null, skipped: built.skipped };
-  }
-
-  const discharge = await processSalesDischarge(created.discharge.id, actor);
-  return { discharge, skipped: built.skipped };
+/** Cantidad en unidad de kardex de una línea de descarga (misma regla que processSalesDischarge) */
+async function lineStockQty(db: TenantDb, itemId: number, recipeQty: number, unit: string) {
+  const item = await fetchItemWithUnits(db, itemId);
+  const factor = toNum(item?.conversionFactor);
+  const needsConversion = factor > 0 && item?.costUnitId && item?.ledgerUnitId !== item?.costUnitId
+    && unit !== item?.ledgerUnit;
+  return {
+    qty: roundQty(needsConversion ? recipeQty / factor : recipeQty),
+    name: item?.shortDescription ?? `insumo #${itemId}`,
+  };
 }
 
-/** Revierte la descarga de un pedido (cancel): repone stock y marca voided */
-export async function reverseDischargeForOrder(orderId: string, actor?: AuditActor) {
+/** Neto descontado por el pedido, por insumo y área: salidas − reingresos (cantidad y valor) */
+async function dischargedByOrder(db: TenantDb, orderId: string, since: Date) {
+  const docs = dischargeDocNumbers(orderId);
+  const net = new Map<string, { qty: number; value: number }>();
+  const add = (rows: { itemId: number; areaId: number; qty: string; value: string }[]) => {
+    for (const r of rows) {
+      const key = `${r.itemId}:${r.areaId}`;
+      const prev = net.get(key) ?? { qty: 0, value: 0 };
+      net.set(key, { qty: roundQty(prev.qty + toNum(r.qty)), value: roundMoney(prev.value + toNum(r.value)) });
+    }
+  };
+  add(await db
+    .select({
+      itemId: mainLedger.itemId,
+      areaId: mainLedger.areaId,
+      qty: sql<string>`COALESCE(SUM(COALESCE(${mainLedger.exitQty}, 0) - COALESCE(${mainLedger.entryQty}, 0)), 0)::text`,
+      value: sql<string>`COALESCE(SUM(COALESCE(${mainLedger.exitValue}, 0) - COALESCE(${mainLedger.entryValue}, 0)), 0)::text`,
+    })
+    .from(mainLedger)
+    .where(and(inArray(mainLedger.documentNumber, docs), gte(mainLedger.recordedAt, since)))
+    .groupBy(mainLedger.itemId, mainLedger.areaId));
+  add(await db
+    .select({
+      itemId: areaLedger.itemId,
+      areaId: areaLedger.areaId,
+      qty: sql<string>`COALESCE(SUM(COALESCE(${areaLedger.exitQty}, 0) - COALESCE(${areaLedger.entryQty}, 0)), 0)::text`,
+      value: sql<string>`COALESCE(SUM(COALESCE(${areaLedger.exitValue}, 0) - COALESCE(${areaLedger.entryValue}, 0)), 0)::text`,
+    })
+    .from(areaLedger)
+    .where(and(inArray(areaLedger.documentNumber, docs), gte(areaLedger.recordedAt, since)))
+    .groupBy(areaLedger.itemId, areaLedger.areaId));
+  return net;
+}
+
+export interface OrderDischargeSyncResult {
+  discharge: Awaited<ReturnType<typeof getDischargeWithLines>> | null;
+  skipped: DischargeSkipReason[];
+  /** Insumos que quedaron en negativo (la venta se descuenta igual) */
+  warnings: string[];
+}
+
+/**
+ * Deja la descarga del pedido igual a lo que necesita hoy (`empty`: cancelación → todo se repone).
+ * Transaccional y serializada por pedido (advisory lock); el stock se bloquea por fila en
+ * applyStockExit/applyStockEntry.
+ */
+export async function syncOrderDischarge(
+  orderId: string,
+  actor?: AuditActor,
+  opts: { empty?: boolean } = {},
+): Promise<OrderDischargeSyncResult> {
   const db = getTenantDb();
-  const discharge = await getSalesDischargeByOrderId(orderId);
-  if (!discharge || discharge.status !== 'processed') return null;
+  const [order] = await db.select().from(orders).where(eq(orders.id, orderId));
+  if (!order) throw new Error('Pedido no encontrado');
 
-  const docNumber = `DV-VOID-${orderId}`;
+  const built = opts.empty
+    ? { lines: [] as Awaited<ReturnType<typeof buildDischargeFromOrder>>['lines'], skipped: [] as DischargeSkipReason[] }
+    : await buildDischargeFromOrder(orderId);
+  // Los movimientos del pedido son posteriores a su creación (margen de un día por relojes)
+  const since = new Date(new Date(order.createdAt ?? Date.now()).getTime() - 24 * 60 * 60 * 1000);
+  const warnings: string[] = [];
 
-  await db.transaction(async (tx) => {
-    for (const line of discharge.lines) {
-      const recipeQty = toNum(line.qty);
-      if (recipeQty <= 0) continue;
+  const docId = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`sales_discharge:${orderId}`}))`);
+    const [existing] = await tx.select().from(salesDischarge).where(eq(salesDischarge.orderId, orderId));
 
-      const targetAreaId = line.areaId ?? discharge.areaId;
-      if (!targetAreaId) continue;
+    // Lo que el pedido necesita (unidad de kardex) por insumo y área
+    const target = new Map<string, { qty: number; unitPrice: number; name: string }>();
+    for (const l of built.lines) {
+      const { qty, name } = await lineStockQty(tx, l.itemId, toNum(l.qty), l.unit);
+      if (qty <= 0) continue;
+      const key = `${l.itemId}:${l.productionAreaId}`;
+      target.set(key, { qty: roundQty((target.get(key)?.qty ?? 0) + qty), unitPrice: l.avgPrice, name });
+    }
 
-      const lineItem = await fetchItemWithUnits(db, line.itemId);
-      const factor = toNum(lineItem?.conversionFactor);
-      const needsConversion = factor > 0 && lineItem?.costUnitId && lineItem?.ledgerUnitId !== lineItem?.costUnitId
-        && line.unit !== lineItem?.ledgerUnit;
-      const stockQty = needsConversion ? recipeQty / factor : recipeQty;
+    // Sin fila de descarga, el pedido nunca movió stock
+    const done = existing ? await dischargedByOrder(tx, orderId, since) : new Map<string, { qty: number; value: number }>();
 
-      await applyStockEntry(
+    let moved = false;
+    for (const key of new Set([...target.keys(), ...done.keys()])) {
+      const want = target.get(key);
+      const have = done.get(key);
+      const delta = roundQty((want?.qty ?? 0) - (have?.qty ?? 0));
+      if (Math.abs(delta) < 0.001) continue;
+      const [itemId, areaId] = key.split(':').map(Number);
+      moved = true;
+
+      if (delta > 0) {
+        const r = await applyStockExit(
+          {
+            branchId: order.branchId,
+            itemId,
+            areaId,
+            qty: delta,
+            unitPrice: want?.unitPrice,
+            documentType: 'descarga_venta',
+            documentNumber: `DV-${orderId}`,
+            originDest: `Pedido ${orderId}`,
+            allowNegative: true,
+          },
+          tx
+        );
+        if (r.negativeStock) warnings.push(`${want?.name ?? `insumo #${itemId}`}: stock insuficiente, el área quedó en ${r.stockAfter}`);
+      } else {
+        // Se repone al costo con que se descontó
+        const haveQty = have?.qty ?? 0;
+        const unitPrice = haveQty > 0 ? Math.max(0, roundMoney((have?.value ?? 0) / haveQty)) : want?.unitPrice;
+        await applyStockEntry(
+          {
+            branchId: order.branchId,
+            itemId,
+            areaId,
+            qty: -delta,
+            unitPrice,
+            documentType: 'reverso_descarga',
+            documentNumber: `${opts.empty ? 'DV-VOID' : 'DV-ADJ'}-${orderId}`,
+            originDest: opts.empty ? `Cancelación pedido ${orderId}` : `Pedido ${orderId} — ajuste por edición`,
+          },
+          tx
+        );
+      }
+    }
+
+    const totalCost = roundMoney(built.lines.reduce((s, l) => s + l.lineCost, 0));
+    const status = built.lines.length ? 'processed' as const : 'voided' as const;
+    const lineRows = (dischargeId: number) => built.lines.map((l) => ({
+      dischargeId,
+      itemId: l.itemId,
+      recipeId: l.recipeId,
+      areaId: l.productionAreaId,
+      qty: String(l.qty),
+      unit: l.unit,
+      avgPrice: String(l.avgPrice),
+      lineCost: String(l.lineCost),
+    }));
+
+    let id: number;
+    if (existing) {
+      if (!moved && existing.status === status && status === 'voided') return existing.id;
+      id = existing.id;
+      await tx.delete(salesDischargeLines).where(eq(salesDischargeLines.dischargeId, id));
+      await tx
+        .update(salesDischarge)
+        .set({
+          status,
+          totalCost: String(totalCost),
+          areaId: built.lines[0]?.productionAreaId ?? existing.areaId,
+          ...(status === 'processed' && !existing.processedAt ? { processedAt: new Date() } : {}),
+        })
+        .where(eq(salesDischarge.id, id));
+    } else {
+      if (!built.lines.length) return null;
+      const [doc] = await tx
+        .insert(salesDischarge)
+        .values({
+          orderId,
+          branchId: order.branchId,
+          areaId: built.lines[0].productionAreaId,
+          status: 'processed',
+          totalCost: String(totalCost),
+          createdBy: actor?.userName,
+          processedAt: new Date(),
+        })
+        .returning();
+      id = doc.id;
+    }
+    if (built.lines.length) await tx.insert(salesDischargeLines).values(lineRows(id));
+
+    if (moved || !existing || existing.status !== status) {
+      await writeAuditLog(
         {
-          branchId: discharge.branchId,
-          itemId: line.itemId,
-          areaId: targetAreaId,
-          qty: stockQty,
-          unitPrice: toNum(line.avgPrice),
-          documentType: 'reverso_descarga',
-          documentNumber: docNumber,
-          originDest: `Cancelación pedido ${orderId}`,
+          tableName: 'sales_discharge',
+          operation: status === 'voided' ? 'VOID' : existing ? 'UPDATE' : 'PROCESS',
+          recordId: id,
+          userId: actor?.userId,
+          userName: actor?.userName,
+          module: 'descarga_venta',
+          description: status === 'voided'
+            ? `Reverso de la descarga del pedido ${orderId}`
+            : `${existing ? 'Actualizó' : 'Procesó'} la descarga del pedido ${orderId}`,
+          ipAddress: actor?.ip,
         },
         tx
       );
     }
-
-    await tx
-      .update(salesDischarge)
-      .set({ status: 'voided' })
-      .where(eq(salesDischarge.id, discharge.id));
-
-    await writeAuditLog(
-      {
-        tableName: 'sales_discharge',
-        operation: 'VOID',
-        recordId: discharge.id,
-        userId: actor?.userId,
-        userName: actor?.userName,
-        module: 'descarga_venta',
-        description: `Reverso por cancelación del pedido ${orderId}`,
-        ipAddress: actor?.ip,
-      },
-      tx
-    );
+    return id;
   });
+
+  return { discharge: docId ? await getDischargeWithLines(docId) : null, skipped: built.skipped, warnings };
+}
+
+/** Hook al crear un pedido — descuenta stock inmediatamente */
+export async function autoDischargeOnOrderCreated(orderId: string, actor?: AuditActor) {
+  return syncOrderDischarge(orderId, actor);
+}
+
+/** Revierte la descarga de un pedido (cancelación): repone el stock y marca voided */
+export async function reverseDischargeForOrder(orderId: string, actor?: AuditActor) {
+  return syncOrderDischarge(orderId, actor, { empty: true });
 }
 
 export async function listSalesDischarges(filters: {

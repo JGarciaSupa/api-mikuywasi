@@ -22,6 +22,8 @@ export function weightedAveragePrice(
   incomingQty: number,
   incomingPrice: number
 ): number {
+  // Sin stock (o en negativo por ventas sin stock) el promedio es el precio que entra
+  if (currentStock <= 0) return incomingPrice;
   const totalQty = currentStock + incomingQty;
   if (totalQty <= 0) return incomingPrice;
   return roundMoney(

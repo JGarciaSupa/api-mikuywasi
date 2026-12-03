@@ -27,6 +27,8 @@ export interface MovementContext {
   documentType: string;
   documentNumber: string;
   originDest: string;
+  /** Solo descarga por venta: la venta ya ocurrió, así que se descuenta aunque el área quede en negativo */
+  allowNegative?: boolean;
 }
 
 async function getArea(db: TenantDb, areaId: number) {
@@ -187,7 +189,8 @@ export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
   const [snapBefore] = await db
     .select()
     .from(stockSnapshot)
-    .where(and(eq(stockSnapshot.itemId, ctx.itemId), eq(stockSnapshot.areaId, ctx.areaId)));
+    .where(and(eq(stockSnapshot.itemId, ctx.itemId), eq(stockSnapshot.areaId, ctx.areaId)))
+    .for('update');
 
   const snapStock = toNum(snapBefore?.currentStock);
   const snapAvg = toNum(snapBefore?.avgPrice) || globalAvg;
@@ -214,13 +217,15 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
   const unitPrice = roundMoney(ctx.unitPrice ?? toNum(item.avgPrice));
   const exitValue = roundMoney(qty * unitPrice);
 
+  // FOR UPDATE: dos ventas simultáneas del mismo insumo y área esperan su turno (dentro de una transacción)
   const [snap] = await db
     .select()
     .from(stockSnapshot)
-    .where(and(eq(stockSnapshot.itemId, ctx.itemId), eq(stockSnapshot.areaId, ctx.areaId)));
+    .where(and(eq(stockSnapshot.itemId, ctx.itemId), eq(stockSnapshot.areaId, ctx.areaId)))
+    .for('update');
 
   const available = toNum(snap?.currentStock);
-  if (available < qty) {
+  if (available < qty && !ctx.allowNegative) {
     throw new Error(
       `Stock insuficiente en el área. Disponible: ${available}, solicitado: ${qty}`
     );
@@ -241,7 +246,7 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
       .limit(1);
 
     const prevLedgerStock = toNum(lastMain?.currentStock);
-    const ledgerStock = roundQty(Math.max(0, prevLedgerStock - qty));
+    const ledgerStock = roundQty(ctx.allowNegative ? prevLedgerStock - qty : Math.max(0, prevLedgerStock - qty));
 
     await db.insert(mainLedger).values({
       branchId: ctx.branchId,
@@ -269,7 +274,7 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
       .limit(1);
 
     const prevLedgerStock = toNum(lastArea?.currentStock);
-    const ledgerStock = roundQty(Math.max(0, prevLedgerStock - qty));
+    const ledgerStock = roundQty(ctx.allowNegative ? prevLedgerStock - qty : Math.max(0, prevLedgerStock - qty));
     const areaAvg = toNum(lastArea?.avgPrice) || globalAvg;
 
     // area_ledger no tiene exit_price; el costo de salida va en exit_value
@@ -297,7 +302,8 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
     await consumeBatchesFifo(db, ctx.itemId, ctx.areaId, qty);
   }
 
-  return { qty, unitPrice, exitValue };
+  const stockAfter = roundQty(available - qty);
+  return { qty, unitPrice, exitValue, stockAfter, negativeStock: stockAfter < 0 };
 }
 
 async function consumeBatchesFifo(db: TenantDb, itemId: number, areaId: number, qty: number) {

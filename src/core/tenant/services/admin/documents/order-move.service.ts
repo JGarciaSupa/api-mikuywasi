@@ -14,7 +14,7 @@ import { getTenantDb } from '@/utils/tenant-context';
 import { getActiveSessionForBranch, getActiveSessionForUserInBranch } from './cash.service';
 import { resolveForRegister } from '../config-local/activation.service';
 import { writeAuditLog } from '../warehouse/shared/audit.service';
-import { reverseDischargeForOrder, autoDischargeOnOrderCreated } from '../warehouse/sales-discharge.service';
+import { syncOrderDischarge } from '../warehouse/sales-discharge.service';
 
 const ENABLE_TABLE_MOVE = 'ENABLE_TABLE_MOVE';
 const ACTIVE_STATUSES = ['pending', 'confirmed', 'preparing', 'ready_for_pickup', 'dispatched'] as const;
@@ -193,12 +193,12 @@ async function moveItems(
   }
 }
 
-// Reconstruye la descarga de stock de un pedido (revierte y vuelve a procesar), para que
-// el costo por pedido quede coherente tras mover ítems. Best-effort.
+// Ajusta la descarga de stock de un pedido a sus ítems tras moverlos (ver syncOrderDischarge).
+// Antes revertía y volvía a crear, pero la segunda parte fallaba con "Ya existe una descarga"
+// (orderId único) y el pedido quedaba sin descontar. Best-effort.
 async function rebuildDischarge(orderId: string, actor: { userId?: number }) {
   try {
-    await reverseDischargeForOrder(orderId, actor);
-    await autoDischargeOnOrderCreated(orderId, actor);
+    await syncOrderDischarge(orderId, actor);
   } catch (e) {
     console.error('[order-move] No se pudo rearmar la descarga de', orderId, e);
   }
