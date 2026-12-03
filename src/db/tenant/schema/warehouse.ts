@@ -127,8 +127,33 @@ export const itemAreaAssignments = pgTable('item_area_assignments', {
 	itemId: integer('item_id').notNull().references(() => items.id, { onDelete: 'cascade' }),
 	areaId: integer('area_id').notNull().references(() => storageAreas.id),
 	isActive: boolean('is_active').default(true).notNull(),
+	// Punto de reorden del insumo en esta área (si es null se usa items.min_stock) y cantidad a pedir
+	reorderLevel: decimal('reorder_level', { precision: 12, scale: 3 }),
+	reorderQty: decimal('reorder_qty', { precision: 12, scale: 3 }),
 }, (table) => ({
 	itemAreaUnique: uniqueIndex('item_area_assignments_unique_idx').on(table.itemId, table.areaId),
+}));
+
+// Producción con receta de producción (salsas, fondos, sub-recetas): consume insumos y da de alta el
+// insumo producido. Sus movimientos van al kardex con source_type 'production'.
+export const productions = pgTable('productions', {
+	id: serial('id').primaryKey(),
+	branchId: integer('branch_id').notNull().references(() => branches.id),
+	areaId: integer('area_id').notNull().references(() => storageAreas.id),
+	recipeId: integer('recipe_id').notNull().references(() => recipes.id),
+	producedItemId: integer('produced_item_id').notNull().references(() => items.id),
+	batches: decimal('batches', { precision: 12, scale: 3 }).notNull(),
+	outputQty: decimal('output_qty', { precision: 12, scale: 3 }).notNull(),
+	totalCost: decimal('total_cost', { precision: 12, scale: 2 }).notNull().default('0'),
+	unitCost: decimal('unit_cost', { precision: 12, scale: 4 }).notNull().default('0'),
+	status: varchar('status', { length: 20, enum: ['processed', 'voided'] as const }).notNull().default('processed'),
+	notes: varchar('notes', { length: 255 }),
+	createdBy: varchar('created_by', { length: 100 }),
+	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+	voidedAt: timestamp('voided_at', { withTimezone: true }),
+}, (table) => ({
+	branchIdx: index('productions_branch_idx').on(table.branchId),
+	recipeIdx: index('productions_recipe_idx').on(table.recipeId),
 }));
 
 // ==========================================
@@ -993,4 +1018,32 @@ export const productsWarehouseRelations = relations(products, ({ many }) => ({
 
 export const ordersWarehouseRelations = relations(orders, ({ one }) => ({
 	salesDischarge: one(salesDischarge, { fields: [orders.id], references: [salesDischarge.orderId] }),
+}));
+
+// ==========================================
+// 🔒 CIERRE MENSUAL DE STOCK
+// ==========================================
+
+// Cierre de un mes: congela los saldos por insumo y área al último día del mes. Después del cierre
+// no se procesan compras con fecha de ingreso de ese mes ni se anulan documentos procesados en él.
+export const stockPeriodClosings = pgTable('stock_period_closings', {
+	id: serial('id').primaryKey(),
+	period: varchar('period', { length: 7 }).notNull().unique(),
+	periodEnd: date('period_end').notNull(),
+	totalValue: decimal('total_value', { precision: 14, scale: 2 }).notNull().default('0'),
+	closedBy: varchar('closed_by', { length: 100 }),
+	closedAt: timestamp('closed_at', { withTimezone: true }).defaultNow(),
+});
+
+export const stockPeriodBalances = pgTable('stock_period_balances', {
+	id: serial('id').primaryKey(),
+	closingId: integer('closing_id').notNull().references(() => stockPeriodClosings.id, { onDelete: 'cascade' }),
+	branchId: integer('branch_id').notNull(),
+	areaId: integer('area_id').notNull(),
+	itemId: integer('item_id').notNull(),
+	qty: decimal('qty', { precision: 12, scale: 3 }).notNull(),
+	avgPrice: decimal('avg_price', { precision: 12, scale: 4 }).notNull().default('0'),
+	value: decimal('value', { precision: 14, scale: 2 }).notNull().default('0'),
+}, (table) => ({
+	closingIdx: index('stock_period_balances_closing_idx').on(table.closingId),
 }));

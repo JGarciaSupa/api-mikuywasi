@@ -7,10 +7,11 @@ import {
   batches,
   purchasePriceHistory,
 } from '../../../../../db/tenant/schema';
-import { getTenantDb } from '../../../../../utils/tenant-context';
+import { getTenantDb, type TenantDb } from '../../../../../utils/tenant-context';
 import { toNum, roundMoney } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
 import { reverseSourceMovements } from './shared/stock-reversal.service';
+import { assertPeriodOpen } from './periods.service';
 import {
   applyStockEntry,
   createBatchFromPurchase,
@@ -20,8 +21,8 @@ import {
 import type { AuditActor } from './types';
 export type { AuditActor };
 
-async function getDocumentWithLines(id: number) {
-  const db = getTenantDb();
+async function getDocumentWithLines(id: number, tx?: TenantDb) {
+  const db = tx ?? getTenantDb();
   const [doc] = await db.select().from(purchaseDocuments).where(eq(purchaseDocuments.id, id));
   if (!doc) return null;
   const lines = await db
@@ -113,7 +114,7 @@ export async function createPurchaseDocument(
       tx
     );
 
-    return getDocumentWithLines(doc.id);
+    return getDocumentWithLines(doc.id, tx);
   });
 }
 
@@ -166,7 +167,7 @@ export async function updatePurchaseDocument(
       tx
     );
 
-    return getDocumentWithLines(id);
+    return getDocumentWithLines(id, tx);
   });
 }
 
@@ -180,6 +181,7 @@ export async function processPurchaseDocument(id: number, actor?: AuditActor) {
   const docNumber = `${doc.series}-${doc.sequential}`;
 
   return db.transaction(async (tx) => {
+    await assertPeriodOpen(tx, doc.entryDate, 'procesar una compra con fecha de ingreso en un periodo cerrado');
     for (const line of doc.lines) {
       const qty = toNum(line.qty);
       // El kardex va en soles: una compra en otra moneda se convierte con su tipo de cambio
@@ -245,7 +247,7 @@ export async function processPurchaseDocument(id: number, actor?: AuditActor) {
       tx
     );
 
-    return getDocumentWithLines(id);
+    return getDocumentWithLines(id, tx);
   });
 }
 
@@ -258,6 +260,7 @@ export async function voidPurchaseDocument(id: number, actor?: AuditActor) {
   // Procesado: movimiento inverso en el kardex. Si algún insumo ya se usó, se rechaza.
   const [voided] = await db.transaction(async (tx) => {
     if (doc.status === 'processed') {
+      await assertPeriodOpen(tx, doc.processedAt, 'anular un documento procesado en un periodo cerrado');
       const docNumber = `${doc.series}-${doc.sequential}`;
       await reverseSourceMovements(tx, {
         sourceType: 'purchase',

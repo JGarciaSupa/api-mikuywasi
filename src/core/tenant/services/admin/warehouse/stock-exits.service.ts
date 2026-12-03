@@ -1,14 +1,15 @@
 import { eq, desc, and } from 'drizzle-orm';
 import { stockExits, stockExitLines, items } from '../../../../../db/tenant/schema';
-import { getTenantDb } from '../../../../../utils/tenant-context';
+import { getTenantDb, type TenantDb } from '../../../../../utils/tenant-context';
 import { toNum } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
 import { reverseSourceMovements } from './shared/stock-reversal.service';
+import { assertPeriodOpen } from './periods.service';
 import { applyStockExit } from './shared/stock-movement.service';
 import type { AuditActor } from './types';
 
-async function getExitWithLines(id: number) {
-  const db = getTenantDb();
+async function getExitWithLines(id: number, tx?: TenantDb) {
+  const db = tx ?? getTenantDb();
   const [doc] = await db.select().from(stockExits).where(eq(stockExits.id, id));
   if (!doc) return null;
   const lines = await db.select().from(stockExitLines).where(eq(stockExitLines.exitId, id));
@@ -68,7 +69,7 @@ export async function createStockExit(
       tx
     );
 
-    return getExitWithLines(doc.id);
+    return getExitWithLines(doc.id, tx);
   });
 }
 
@@ -80,6 +81,7 @@ export async function voidStockExit(id: number, actor?: AuditActor) {
   // Procesado: se anula con movimiento inverso en el kardex (antes no se podía)
   const [voided] = await db.transaction(async (tx) => {
     if (doc.status === 'processed') {
+      await assertPeriodOpen(tx, doc.processedAt, 'anular un documento procesado en un periodo cerrado');
       await reverseSourceMovements(tx, {
         sourceType: 'exit',
         sourceId: id,
@@ -161,6 +163,6 @@ export async function processStockExit(id: number, actor?: AuditActor) {
       tx
     );
 
-    return getExitWithLines(id);
+    return getExitWithLines(id, tx);
   });
 }

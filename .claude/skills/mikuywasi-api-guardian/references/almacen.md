@@ -114,16 +114,38 @@ Las lecturas y los maestros (categorías, áreas, proveedores, unidades, crear i
   - conversión de unidades en un solo helper (`shared/units.ts`, `toLedgerQty`) para receta, costo de receta, descarga y validación;
   - promedio ponderado también en áreas no centrales y tipo de cambio en compras;
   - menú Almacén visible.
-- **Fase 2:**
-  - mínimos por área con requerimiento sugerido (cocina ← central ← compra), usando el proyectado;
-  - recepción de compra con tolerancia de peso;
-  - porcionamiento con reparto de costo y merma estándar;
-  - recetas de producción y sub-recetas (como el BOM multinivel de ERPNext);
-  - lotes con salida por fecha de vencimiento (FEFO) y un cron de estados.
-- **Fase 3:**
-  - inventario físico con congelamiento por fecha y rol;
-  - cierre mensual de saldos (Stock Closing Balance);
-  - recálculo de costos asíncrono para movimientos con fecha pasada.
+- **Fase 2 (hecha 2026-12-03, migración 0113):**
+  - Reposición por área (`reorder.service.ts`):
+    - punto de reorden `item_area_assignments.reorder_level` (si no hay, `items.min_stock`) y `reorder_qty`;
+    - compara contra el proyectado (stock + requerimientos y compras en borrador);
+    - sugerido: `reorder_qty` o llegar al doble del mínimo;
+    - un área no central genera un requerimiento en borrador; el central se repone con compra.
+  - Producción con receta de producción (`productions.service.ts`, tabla `productions`):
+    - consume insumos convertidos y da de alta `servings × tandas` del insumo producido al costo real (sub-recetas);
+    - se anula con movimiento inverso.
+  - Porcionamiento:
+    - usado = Σ equivalente × porciones y merma = entrada − usado;
+    - el costo de la entrada se reparte por peso (la merma va al costo de la porción);
+    - se rechaza si las porciones superan la entrada.
+  - Lotes: salida FEFO (vence antes primero, vencidos al final) y estados recalculados al consultar `/batches`.
+  - Lecturas dentro de la transacción: `create`/`process` de compras, requerimientos, traslados, salidas y porcionamientos devolvían `null` o datos viejos.
+  - No aplica todavía: recepción con tolerancia de peso, porque no hay órdenes de compra.
+- **Fase 3 (hecha 2026-12-03, migración 0114):**
+  - Inventario físico con área congelada: con un ajuste abierto, `applyStock*` solo admite ventas y el propio ajuste.
+  - Al cerrar el ajuste, una línea contada se ajusta contra el stock **actual** (las ventas durante el conteo no se descuentan dos veces); una línea no tocada no se ajusta.
+  - Cierre mensual (`periods.service.ts`, `stock_period_closings`/`stock_period_balances`):
+    - guarda los saldos al fin de mes (hora de Lima);
+    - `assertPeriodOpen` bloquea compras con fecha de ingreso en un mes cerrado y la anulación de documentos procesados en él;
+    - se reabre solo el último mes.
+  - Recalcular costo promedio desde el kardex (vista previa y aplicar), en lugar de un recálculo automático: el kardex se ordena por hora de registro y no por fecha de documento, así que no hay movimientos "con fecha pasada" que reordenar.
+- **Reportes (hecho 2026-12-03, `reports.service.ts`, permiso `almacen.kardex`):**
+  - stock valorizado a una fecha;
+  - teórico vs real (ventas + bajas + diferencia de inventario);
+  - mermas por motivo;
+  - vencimientos con valor en riesgo;
+  - porciones posibles por plato;
+  - rotación y cobertura;
+  - bajo mínimo: la pantalla de Reposición.
 - **Reportes por prioridad:**
   1. kardex y stock valorizado a una fecha;
   2. bajo mínimo / sugerido de compra (consumo diario × días de entrega + stock de seguridad);

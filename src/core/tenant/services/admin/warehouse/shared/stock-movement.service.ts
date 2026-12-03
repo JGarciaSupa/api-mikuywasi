@@ -14,6 +14,7 @@ import {
   stockTransfers,
   stockExits,
   portionings,
+  inventoryAdjustments,
 } from '../../../../../../db/tenant/schema';
 import { getTenantDb, type TenantDb } from '../../../../../../utils/tenant-context';
 import { toNum, roundQty, roundMoney, weightedAveragePrice } from './numbers';
@@ -116,10 +117,29 @@ async function upsertStockSnapshot(
   return { newStock, newAvg };
 }
 
+/**
+ * Inventario físico: mientras un ajuste está abierto en el área, solo se permiten las ventas (no se
+ * frena el POS) y el propio ajuste. Compras, traslados, salidas, porcionamientos y producción esperan.
+ */
+const ALLOWED_DURING_COUNT = new Set(['descarga_venta', 'reverso_descarga', 'ajuste_inventario', 'anulacion_ajuste']);
+
+async function assertAreaNotInCount(db: TenantDb, areaId: number, documentType: string) {
+  if (ALLOWED_DURING_COUNT.has(documentType)) return;
+  const [open] = await db
+    .select({ code: inventoryAdjustments.code })
+    .from(inventoryAdjustments)
+    .where(and(eq(inventoryAdjustments.areaId, areaId), eq(inventoryAdjustments.status, 'open')))
+    .limit(1);
+  if (open) {
+    throw new Error(`El área está en inventario físico (ajuste ${open.code}): ciérralo o anúlalo antes de mover stock en ella`);
+  }
+}
+
 /** Ingreso de stock (compras, requerimientos atendidos, transferencias destino, ajuste positivo) */
 export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
   const db = tx ?? getTenantDb();
   const area = await getArea(db, ctx.areaId);
+  await assertAreaNotInCount(db, ctx.areaId, ctx.documentType);
   const item = await getItem(db, ctx.itemId);
   const qty = roundQty(ctx.qty);
   if (qty <= 0) throw new Error('La cantidad de ingreso debe ser mayor a cero');
@@ -229,6 +249,7 @@ export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
 export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
   const db = tx ?? getTenantDb();
   const area = await getArea(db, ctx.areaId);
+  await assertAreaNotInCount(db, ctx.areaId, ctx.documentType);
   const item = await getItem(db, ctx.itemId);
   const qty = roundQty(ctx.qty);
   if (qty <= 0) throw new Error('La cantidad de salida debe ser mayor a cero');
@@ -329,14 +350,14 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
 
   // FIFO en lotes si el artículo es perecible
   if (item.expiryDays > 0 && !ctx.skipBatches) {
-    await consumeBatchesFifo(db, ctx.itemId, ctx.areaId, qty);
+    await consumeBatchesFefo(db, ctx.itemId, ctx.areaId, qty);
   }
 
   const stockAfter = roundQty(available - qty);
   return { qty, unitPrice, exitValue, stockAfter, negativeStock: stockAfter < 0 };
 }
 
-async function consumeBatchesFifo(db: TenantDb, itemId: number, areaId: number, qty: number) {
+async function consumeBatchesFefo(db: TenantDb, itemId: number, areaId: number, qty: number) {
   let remaining = qty;
   const activeBatches = await db
     .select()
@@ -345,10 +366,15 @@ async function consumeBatchesFifo(db: TenantDb, itemId: number, areaId: number, 
       and(
         eq(batches.itemId, itemId),
         eq(batches.areaId, areaId),
-        inArray(batches.status, ['active', 'expiring_soon'])
+        inArray(batches.status, ['active', 'expiring_soon', 'expired'])
       )
     )
-    .orderBy(asc(batches.entryDate));
+    // FEFO: primero lo que vence antes (los vencidos al final: se dan de baja con una salida)
+    .orderBy(
+      sql`CASE WHEN ${batches.expiryDate} < CURRENT_DATE THEN 1 ELSE 0 END`,
+      sql`${batches.expiryDate} ASC NULLS LAST`,
+      asc(batches.entryDate),
+    );
 
   for (const batch of activeBatches) {
     if (remaining <= 0) break;

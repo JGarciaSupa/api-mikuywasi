@@ -133,6 +133,43 @@ Ver también: [`gastropro360_flujos.md`](../../gastropro360_flujos.md) (flujos e
 - **Compras en otra moneda:** entran en soles con su tipo de cambio.
 - **Costo de receta:** convierte la unidad de receta a la de kardex (200 g a S/ 50 el kg = S/ 10) y aplica el rendimiento. Cada línea trae `lineCost`.
 
+## Reposición, producción, cierres y reportes (desde 2026-12-03)
+
+**Reposición**
+
+| Método | Ruta | Permiso | Descripción |
+|---|---|---|---|
+| GET | `/reorder-suggestions?branchId=&areaId=&all=true` | — | Insumos bajo su punto de reorden, comparado contra el proyectado (stock + en camino) |
+| PUT | `/items/:itemId/areas/:areaId/reorder` | `gestionar_insumos` | `{ reorderLevel, reorderQty }` (null = usar el mínimo del insumo) |
+| POST | `/reorder-suggestions/requisition` | `requerimientos` | `{ branchId, areaId, lines? }`: crea un requerimiento en borrador al central |
+
+**Producción**
+
+| Método | Ruta | Permiso | Descripción |
+|---|---|---|---|
+| POST | `/recipes/:id/produce` | `recetas` | `{ branchId, areaId, batches }`: receta de producción → consume los insumos y da de alta el producido al costo real |
+| GET | `/productions?recipeId=` | — | Producciones registradas |
+| POST | `/productions/:id/void` | `recetas` | Anula con movimiento inverso |
+
+**Cierres y costos**
+
+| Método | Ruta | Permiso | Descripción |
+|---|---|---|---|
+| GET | `/periods` | — | Meses cerrados |
+| GET | `/periods/:id/balances` | — | Saldos guardados de un cierre |
+| POST | `/periods/close` | `configuracion` | `{ period: "AAAA-MM" }` |
+| POST | `/periods/reopen-last` | `configuracion` | Reabre el último mes cerrado |
+| POST | `/items/recalculate-costs?apply=true` | `configuracion` | Recalcula el costo promedio desde el kardex (sin `apply`: vista previa) |
+
+**Reportes** (`almacen.kardex`): `GET /reports/{stock-valued?date=|theoretical-vs-real?from=&to=|waste?from=&to=|expiring?days=|possible-portions?branchId=|rotation?from=&to=}`, todos con `areaId` opcional.
+
+**Reglas**
+- Con un ajuste de inventario abierto en un área, solo se admiten ventas y el propio ajuste.
+- Al cerrar el ajuste, las líneas contadas se ajustan contra el stock actual.
+- Un mes cerrado no acepta compras con fecha de ingreso en él ni la anulación de documentos procesados en él.
+- Porcionamiento: usado = equivalente × porciones; la merma va al costo de la porción.
+- Lotes: salida FEFO.
+
 ## Consultas
 
 | GET | `/kardex/area/:areaId?itemId=&limit=` | Kardex central o por área |

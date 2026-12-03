@@ -792,6 +792,20 @@
       "when": 1796400000000,
       "tag": "0112_add_ledger_source_and_stock_ledger_view",
       "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1796410000000,
+      "tag": "0113_add_reorder_levels_and_productions",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1796420000000,
+      "tag": "0114_add_stock_period_closings",
+      "breakpoints": true
     }
   ]
 }
