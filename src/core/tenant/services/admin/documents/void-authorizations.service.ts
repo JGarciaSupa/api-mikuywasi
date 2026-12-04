@@ -12,7 +12,7 @@ import { authorizeByPassword } from './security-auth.service';
 // solo se guardan como hash SHA-256 y se muestran una única vez. El código vale para esa anulación
 // y para quien la pidió.
 
-export type VoidType = 'order' | 'item' | 'document' | 'courtesy' | 'discount';
+export type VoidType = 'order' | 'item' | 'document' | 'courtesy' | 'discount' | 'comanda_reprint';
 
 export interface VoidTarget {
   type: VoidType;
@@ -31,6 +31,7 @@ export const VOID_APPROVER_PERMISSION: Record<VoidType, string> = {
   document: 'seguridad.autorizar_anular_documento',
   courtesy: 'seguridad.autorizar_cortesia',
   discount: 'seguridad.autorizar_descuento',
+  comanda_reprint: 'seguridad.autorizar_reimprimir_comanda',
 };
 
 const sha256 = (value: string) => createHash('sha256').update(value.trim()).digest('hex');
@@ -91,6 +92,12 @@ export async function createVoidRequest(
       const qty = input.quantity && input.quantity > 0 ? Math.min(Math.floor(input.quantity), oi.quantity) : oi.quantity;
       orderItemId = oi.id;
       summary = { ...summary, productName: oi.productName, quantity: qty, amount: (Number(oi.unitPrice) * qty).toFixed(2) };
+    } else if (input.type === 'comanda_reprint') {
+      // En reimpresión de comanda no mostramos importe monetario; solo cantidad de ítems
+      delete summary.amount;
+      if (input.quantity && input.quantity > 0) {
+        summary.itemCount = Math.floor(input.quantity);
+      }
     }
     target = { orderId: order.id, orderItemId, documentId: null, branchId: order.branchId };
   }
@@ -166,7 +173,13 @@ export async function approveVoidRequest(requestToken: string, password: string,
       .set({ failedAttempts: failed, status: failed >= MAX_FAILED_ATTEMPTS ? 'locked' : 'pending' })
       .where(eq(voidAuthorizations.id, req.id));
     const left = MAX_FAILED_ATTEMPTS - failed;
-    const whatAuth = req.type === 'courtesy' ? 'cortesías' : req.type === 'discount' ? 'descuentos' : 'anulaciones';
+    const whatAuth = req.type === 'courtesy'
+      ? 'cortesías'
+      : req.type === 'discount'
+        ? 'descuentos'
+        : req.type === 'comanda_reprint'
+          ? 'reimpresiones de comanda'
+          : 'anulaciones';
     throw new VoidAuthorizationError(
       left > 0 ? `Contraseña incorrecta o sin permiso para autorizar ${whatAuth}. Te quedan ${left} intento(s).` : 'Contraseña incorrecta. La solicitud se bloqueó; hay que pedir una nueva.',
       left > 0 ? 403 : 423,
@@ -190,7 +203,9 @@ export async function approveVoidRequest(requestToken: string, password: string,
     ? `Cortesía remota ${s.productName ? `de ${s.productName} ` : ''}del pedido ${s.orderNumber ?? req.orderId}`
     : req.type === 'discount'
       ? `Descuento remoto del pedido ${s.orderNumber ?? req.orderId}`
-      : `Anulación remota ${what}`;
+      : req.type === 'comanda_reprint'
+        ? `Reimpresión remota de comanda del pedido ${s.orderNumber ?? req.orderId}`
+        : `Anulación remota ${what}`;
   await writeAuditLog({
     tableName: 'void_authorizations',
     operation: 'UPDATE',

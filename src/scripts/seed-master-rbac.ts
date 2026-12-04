@@ -207,6 +207,8 @@ export const RBAC_ACTIONS: SeedAction[] = [
       { code: 'seguridad.cortesia_sin_contrasena', name: 'Dar cortesías sin contraseña de supervisor', description: 'Registra cortesías sin escribir la contraseña de un supervisor (gerente).', order: 8 },
       { code: 'seguridad.autorizar_descuento', name: 'Autorizar descuentos', description: 'Su contraseña autoriza aplicar un descuento al pedido.', order: 9 },
       { code: 'seguridad.descuento_sin_contrasena', name: 'Aplicar descuentos sin contraseña de supervisor', description: 'Aplica descuentos sin escribir la contraseña de un supervisor (gerente).', order: 10 },
+      { code: 'seguridad.autorizar_reimprimir_comanda', name: 'Autorizar reimpresión de comandas', description: 'Su contraseña autoriza la reimpresión física de comandas en cocina/bar.', order: 11 },
+      { code: 'seguridad.reimprimir_comanda_sin_contrasena', name: 'Reimprimir comandas sin contraseña de supervisor', description: 'Reimprime comandas físicas sin escribir la contraseña de un supervisor (gerente).', order: 12 },
     ],
   },
 ];

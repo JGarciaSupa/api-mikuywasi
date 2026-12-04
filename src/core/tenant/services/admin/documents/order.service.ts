@@ -414,6 +414,10 @@ export const getOrderById = async (id: string) => {
     .where(eq(ordersItemsDeleted.orderId, id))
     .orderBy(desc(ordersItemsDeleted.createdAt));
 
+  const comandaReprints = await import('./order-reprint.service')
+    .then((m) => m.getComandaReprintLogs(id))
+    .catch(() => []);
+
   return {
     ...order,
     items: items.map((item) => ({
@@ -422,6 +426,7 @@ export const getOrderById = async (id: string) => {
     })),
     annulledItems: annulledRows,
     billingDocuments: docsList,
+    comandaReprints,
   };
 };
 

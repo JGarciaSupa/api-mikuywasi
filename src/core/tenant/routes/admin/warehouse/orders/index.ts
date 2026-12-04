@@ -3,6 +3,18 @@ import {
   markOrderItemsDispatchedController,
 } from '../../../../controllers/admin/documents/order-dispatch.controller';
 import { getOrderVoidTicketController } from '../../../../controllers/admin/documents/order-void-ticket.controller';
+import {
+  getComandaReprintPreviewController,
+  requestComandaReprintController,
+  reportComandaReprintResultController,
+  retryComandaReprintController,
+  getComandaReprintLogsController,
+} from '../../../../controllers/admin/documents/order-reprint.controller';
+import {
+  validateRequestComandaReprint,
+  validateReportComandaReprintResult,
+  validateRetryComandaReprint,
+} from '../../../../validations/admin/documents/order-reprint.validation';
 import { Hono } from 'hono';
 import { authMiddleware, requirePermission } from '../../../../middleware/auth.middleware';
 import { auditForeignOrder, orderIdFromParam } from '../../../../middleware/foreign-order-audit.middleware';
@@ -67,6 +79,13 @@ routes.get('/reports/export', getOrdersReportExportController);
 routes.get('/:id/dispatch-payload', getOrderDispatchPayloadController);
 routes.post('/:id/mark-dispatched', markOrderItemsDispatchedController);
 routes.get('/:id/void-ticket', getOrderVoidTicketController);
+
+// Reimpresión autorizada de comandas (solo papel; sin efecto en inventario ni KDS)
+routes.get('/:id/reprint-preview', getComandaReprintPreviewController);
+routes.get('/:id/reprint-comanda/logs', getComandaReprintLogsController);
+routes.post('/:id/reprint-comanda', validateRequestComandaReprint, requestComandaReprintController);
+routes.post('/:id/reprint-comanda/:logId/result', validateReportComandaReprintResult, reportComandaReprintResultController);
+routes.post('/:id/reprint-comanda/:logId/retry', validateRetryComandaReprint, retryComandaReprintController);
 
 routes.get('/:id', getOrderByIdController);
 routes.patch('/:id/status', updateOrderStatusController);
