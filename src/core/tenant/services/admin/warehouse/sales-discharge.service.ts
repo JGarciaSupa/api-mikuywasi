@@ -19,7 +19,7 @@ import { buildExtrasDischargeLines } from './extras.service';
 import { getTenantDb, type TenantDb } from '../../../../../utils/tenant-context';
 import { toNum, roundMoney, roundQty } from './shared/numbers';
 import { writeAuditLog } from './shared/audit.service';
-import { applyStockExit, applyStockEntry } from './shared/stock-movement.service';
+import { applyStockExit, applyStockEntry, areaAvgCost } from './shared/stock-movement.service';
 import { fetchItemWithUnits } from './shared/item-select';
 import { toLedgerQty } from './shared/units';
 import type { AuditActor } from './types';
@@ -261,6 +261,7 @@ export async function processSalesDischarge(id: number, actor?: AuditActor) {
           documentNumber: docNumber,
           sourceType: 'order', sourceId: doc.orderId,
           allowNegative: true,
+          useAreaCost: true,
           originDest: `Pedido ${doc.orderId}`,
         },
         tx
@@ -422,7 +423,7 @@ export async function syncOrderDischarge(
             itemId,
             areaId,
             qty: delta,
-            unitPrice: want?.unitPrice,
+            useAreaCost: true,
             documentType: 'descarga_venta',
             documentNumber: `DV-${orderId}`,
             sourceType: 'order',
@@ -455,6 +456,19 @@ export async function syncOrderDischarge(
       }
     }
 
+    // Costo de cada línea al costo promedio DEL ÁREA de donde sale (igual que el kardex). Un ítem ya
+    // vendido conserva el costo con que se descontó (sus líneas congeladas).
+    const areaCost = new Map<string, number>();
+    for (const l of built.lines) {
+      const frozenLine = l.orderItemId != null && frozen.get(l.orderItemId)?.length;
+      if (frozenLine) continue;
+      const k = `${l.itemId}:${l.productionAreaId}`;
+      if (!areaCost.has(k)) areaCost.set(k, await areaAvgCost(tx, l.itemId, l.productionAreaId));
+      const avg = areaCost.get(k)!;
+      const { qty } = await lineStockQty(tx, l.itemId, toNum(l.qty), l.unit);
+      l.avgPrice = avg;
+      l.lineCost = roundMoney(qty * avg);
+    }
     const totalCost = roundMoney(built.lines.reduce((s, l) => s + l.lineCost, 0));
     const status = built.lines.length ? 'processed' as const : 'voided' as const;
     const lineRows = (dischargeId: number) => built.lines.map((l) => ({
