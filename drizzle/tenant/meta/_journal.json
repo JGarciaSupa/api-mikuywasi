@@ -813,6 +813,13 @@
       "when": 1796430000000,
       "tag": "0115_add_purchase_orders_and_whole_units",
       "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1796440000000,
+      "tag": "0116_comanda_reprint_logs",
+      "breakpoints": true
     }
   ]
 }

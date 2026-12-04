@@ -212,6 +212,28 @@ const activationsData = [
 		order: 2,
 		isActive: true,
 		module: "caja_chica"
+	},
+	{
+		id: 18,
+		code: "PASSWORD_REPRINT_COMANDA",
+		name: "Solicitar autorización para reimprimir comandas",
+		description: "Requiere autorización de supervisor (contraseña o código remoto por WhatsApp) para reimprimir comandas físicas en cocina/bar.",
+		category: "Seguridad",
+		defaultEnabled: true,
+		order: 6,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 19,
+		code: "COMANDA_REPRINT_REASON_CATALOG",
+		name: "Usar listado de motivos al reimprimir comandas",
+		description: "Al reimprimir una comanda, el usuario deberá seleccionar un motivo del catálogo configurado. Si está desactivado, ingresará un motivo libre obligatorio.",
+		category: "Pedidos",
+		defaultEnabled: false,
+		order: 7,
+		isActive: true,
+		module: "caja_chica"
 	}
 ];
 

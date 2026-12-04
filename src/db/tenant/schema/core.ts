@@ -709,6 +709,45 @@ export const ordersItemsDeleted = pgTable('orders_items_deleted', {
 	itemIdx: index('orders_items_deleted_item_idx').on(table.orderItemId),
 }));
 
+// Auditoría de reimpresiones físicas de comanda (solo papel; cero efecto en stock y KDS).
+export const comandaReprintLogs = pgTable('comanda_reprint_logs', {
+	id: serial('id').primaryKey(),
+	orderId: varchar('order_id', { length: 12 }).notNull().references(() => orders.id, { onDelete: 'cascade' }),
+	branchId: integer('branch_id').notNull().references(() => branches.id, { onDelete: 'cascade' }),
+	reprintNumber: integer('reprint_number').notNull(),
+	scope: varchar('scope', { length: 16, enum: ['full', 'areas', 'items'] as const }).notNull().default('items'),
+	requestedById: integer('requested_by_id').references(() => users.id),
+	authorizedById: integer('authorized_by_id').references(() => users.id),
+	authMethod: varchar('auth_method', { length: 24, enum: ['password', 'whatsapp_code', 'bypass', 'retry_failed'] as const }).notNull().default('password'),
+	reasonId: integer('reason_id'),
+	motivo: varchar('motivo', { length: 200 }),
+	status: varchar('status', { length: 16, enum: ['pending', 'printed', 'partial', 'failed'] as const }).notNull().default('pending'),
+	retryExpiresAt: timestamp('retry_expires_at', { withTimezone: true }),
+	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+	completedAt: timestamp('completed_at', { withTimezone: true }),
+}, (table) => ({
+	orderIdx: index('comanda_reprint_logs_order_idx').on(table.orderId),
+	branchCreatedIdx: index('comanda_reprint_logs_branch_created_idx').on(table.branchId, table.createdAt),
+}));
+
+export const comandaReprintLogItems = pgTable('comanda_reprint_log_items', {
+	id: serial('id').primaryKey(),
+	reprintLogId: integer('reprint_log_id').notNull().references(() => comandaReprintLogs.id, { onDelete: 'cascade' }),
+	orderItemId: integer('order_item_id').notNull().references(() => orderItems.id, { onDelete: 'cascade' }),
+	stationId: integer('station_id').references(() => kitchenStations.id, { onDelete: 'set null' }),
+	stationNameSnapshot: varchar('station_name_snapshot', { length: 100 }).notNull(),
+	productNameSnapshot: varchar('product_name_snapshot', { length: 150 }),
+	configuredPrinterId: integer('configured_printer_id').references(() => printers.id, { onDelete: 'set null' }),
+	targetPrinterId: integer('target_printer_id').references(() => printers.id, { onDelete: 'set null' }),
+	quantitySnapshot: integer('quantity_snapshot').notNull(),
+	status: varchar('status', { length: 16, enum: ['pending', 'printed', 'failed'] as const }).notNull().default('pending'),
+	errorMessage: text('error_message'),
+	printedAt: timestamp('printed_at', { withTimezone: true }),
+}, (table) => ({
+	logIdx: index('comanda_reprint_log_items_log_idx').on(table.reprintLogId),
+	itemStationIdx: index('comanda_reprint_log_items_item_station_idx').on(table.orderItemId, table.stationId),
+}));
+
 // ==========================================
 // 🎨 PERSONALIZACIÓN DE INTERFAZ WEB/WEBAPP
 // ==========================================
@@ -804,4 +843,15 @@ export const orderItemsRelations = relations(orderItems, ({ one }) => ({
 	order: one(orders, { fields: [orderItems.orderId], references: [orders.id] }),
 	split: one(orderSplits, { fields: [orderItems.splitId], references: [orderSplits.id] }),
 	product: one(products, { fields: [orderItems.productId], references: [products.id] }),
+}));
+
+export const comandaReprintLogsRelations = relations(comandaReprintLogs, ({ one, many }) => ({
+	order: one(orders, { fields: [comandaReprintLogs.orderId], references: [orders.id] }),
+	branch: one(branches, { fields: [comandaReprintLogs.branchId], references: [branches.id] }),
+	items: many(comandaReprintLogItems),
+}));
+
+export const comandaReprintLogItemsRelations = relations(comandaReprintLogItems, ({ one }) => ({
+	reprintLog: one(comandaReprintLogs, { fields: [comandaReprintLogItems.reprintLogId], references: [comandaReprintLogs.id] }),
+	orderItem: one(orderItems, { fields: [comandaReprintLogItems.orderItemId], references: [orderItems.id] }),
 }));
