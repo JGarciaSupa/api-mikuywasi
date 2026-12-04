@@ -1,3 +1,4 @@
+import { BusinessRuleError } from '@/utils/helpers';
 import { eq, and, sql, asc } from 'drizzle-orm';
 import { batches, items, storageAreas, stockSnapshot } from '@/db/tenant/schema';
 import { createStockExit, processStockExit } from './stock-exits.service';
@@ -91,7 +92,7 @@ export async function writeOffExpiredBatches(params: { branchId: number; areaId:
     .from(batches)
     .where(and(eq(batches.areaId, params.areaId), eq(batches.status, 'expired'), sql`${batches.currentQty} > 0`))
     .groupBy(batches.itemId);
-  if (!expired.length) throw new Error('No hay lotes vencidos con saldo en esta área');
+  if (!expired.length) throw new BusinessRuleError('No hay lotes vencidos con saldo en esta área');
 
   // Nunca más de lo que hay en el área (un lote puede figurar con saldo aunque el área ya no tenga)
   const lines = [];
@@ -101,7 +102,7 @@ export async function writeOffExpiredBatches(params: { branchId: number; areaId:
     const qty = Math.min(toNum(e.qty), Math.max(0, toNum(snap?.stock)));
     if (qty > 0) lines.push({ itemId: e.itemId, exitQty: qty });
   }
-  if (!lines.length) throw new Error('Los lotes vencidos ya no tienen stock en el área');
+  if (!lines.length) throw new BusinessRuleError('Los lotes vencidos ya no tienen stock en el área');
 
   const exit = await createStockExit(
     { branchId: params.branchId, areaId: params.areaId, exitType: 'write_off', concept: 'Baja de vencidos', reason: 'Lotes vencidos', createdBy: actor?.userName },

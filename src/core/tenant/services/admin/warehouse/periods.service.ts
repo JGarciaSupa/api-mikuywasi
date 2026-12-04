@@ -1,3 +1,4 @@
+import { BusinessRuleError } from '@/utils/helpers';
 import { desc, eq, sql } from 'drizzle-orm';
 import { items, stockPeriodBalances, stockPeriodClosings } from '../../../../../db/tenant/schema';
 import { getTenantDb, type TenantDb } from '../../../../../utils/tenant-context';
@@ -31,7 +32,7 @@ export async function assertPeriodOpen(db: TenantDb, date: string | Date | null 
   const day = typeof date === 'string' ? date.slice(0, 10) : limaDate(date);
   const end = await getLastClosedPeriodEnd(db);
   if (end && day <= end) {
-    throw new Error(`No se puede ${what}: el periodo hasta el ${end} está cerrado (stock). Reábrelo desde Almacén → Cierres si es necesario.`);
+    throw new BusinessRuleError(`No se puede ${what}: el periodo hasta el ${end} está cerrado (stock). Reábrelo desde Almacén → Cierres si es necesario.`);
   }
 }
 
@@ -47,15 +48,15 @@ export async function getPeriodBalances(closingId: number) {
 
 /** Cierra un mes ya terminado (YYYY-MM). Los saldos salen del último movimiento de kardex del mes. */
 export async function closePeriod(period: string, actor?: AuditActor) {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new Error('Periodo inválido: usa el formato AAAA-MM');
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new BusinessRuleError('Periodo inválido: usa el formato AAAA-MM');
   const [y, m] = period.split('-').map(Number);
   const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const periodEnd = `${period}-${String(lastDay).padStart(2, '0')}`;
-  if (periodEnd >= limaDate(new Date())) throw new Error('Solo se puede cerrar un mes que ya terminó');
+  if (periodEnd >= limaDate(new Date())) throw new BusinessRuleError('Solo se puede cerrar un mes que ya terminó');
 
   const db = getTenantDb();
   const lastEnd = await getLastClosedPeriodEnd(db);
-  if (lastEnd && periodEnd <= lastEnd) throw new Error(`El periodo ${period} ya está cerrado`);
+  if (lastEnd && periodEnd <= lastEnd) throw new BusinessRuleError(`El periodo ${period} ya está cerrado`);
 
   return db.transaction(async (tx) => {
     // Último saldo de cada insumo y área hasta el fin del mes en Lima (cada par vive en un solo kardex)
@@ -109,7 +110,7 @@ export async function closePeriod(period: string, actor?: AuditActor) {
 export async function reopenLastPeriod(actor?: AuditActor) {
   const db = getTenantDb();
   const [last] = await db.select().from(stockPeriodClosings).orderBy(desc(stockPeriodClosings.periodEnd)).limit(1);
-  if (!last) throw new Error('No hay periodos cerrados');
+  if (!last) throw new BusinessRuleError('No hay periodos cerrados');
   await db.delete(stockPeriodClosings).where(eq(stockPeriodClosings.id, last.id));
   await writeAuditLog({
     tableName: 'stock_period_closings',

@@ -23,10 +23,19 @@ export function parseIdParam(c: Context, param = 'id'): number {
  * Convierte errores de Postgres (y errores de negocio) a mensajes amigables en español.
  * Nunca expone el mensaje crudo de la base de datos al cliente.
  */
+/** Regla de negocio incumplida: el mensaje es para el usuario y la respuesta es 400 (no 500) */
+export class BusinessRuleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BusinessRuleError';
+  }
+}
+
 export function parseDbError(error: unknown): { message: string; status: number } {
   // Errores de negocio propios (ya son mensajes amigables)
   if (error instanceof Error) {
     const msg = error.message;
+    if (error.name === 'BusinessRuleError') return { message: msg, status: 400 };
 
     // Detectar error de Postgres por código (node-postgres / pg expone error.code)
     const pgCode = (error as any).code as string | undefined;

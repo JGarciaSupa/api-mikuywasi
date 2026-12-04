@@ -1,3 +1,4 @@
+import { BusinessRuleError } from '@/utils/helpers';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -183,14 +184,14 @@ export async function createSuggestedRequisition(
     .innerJoin(warehouses, eq(storageAreas.warehouseId, warehouses.id))
     .where(eq(storageAreas.id, params.areaId));
   if (!area) throw new Error('Área de almacén no encontrada');
-  if (area.isCentral) throw new Error('El almacén central se repone con compras, no con requerimientos');
+  if (area.isCentral) throw new BusinessRuleError('El almacén central se repone con compras, no con requerimientos');
 
   let lines = params.lines?.filter((l) => l.qty > 0);
   if (!lines?.length) {
     const suggestions = await getReorderSuggestions({ areaId: params.areaId });
     lines = suggestions.filter((s) => s.action === 'requisition' && s.suggestedQty > 0).map((s) => ({ itemId: s.itemId, qty: s.suggestedQty }));
   }
-  if (!lines.length) throw new Error('No hay insumos bajo el mínimo en esta área');
+  if (!lines.length) throw new BusinessRuleError('No hay insumos bajo el mínimo en esta área');
 
 
   return createRequisition(
@@ -212,14 +213,14 @@ export async function createSuggestedPurchaseOrder(
     .innerJoin(warehouses, eq(storageAreas.warehouseId, warehouses.id))
     .where(eq(storageAreas.id, params.areaId));
   if (!area) throw new Error('Área de almacén no encontrada');
-  if (!area.isCentral) throw new Error('Las áreas de cocina o bar se reponen con requerimientos al central');
+  if (!area.isCentral) throw new BusinessRuleError('Las áreas de cocina o bar se reponen con requerimientos al central');
 
   let lines = params.lines?.filter((l) => l.qty > 0);
   if (!lines?.length) {
     const suggestions = await getReorderSuggestions({ areaId: params.areaId });
     lines = suggestions.filter((s) => s.suggestedQty > 0).map((s) => ({ itemId: s.itemId, qty: s.suggestedQty }));
   }
-  if (!lines.length) throw new Error('No hay insumos bajo el mínimo en esta área');
+  if (!lines.length) throw new BusinessRuleError('No hay insumos bajo el mínimo en esta área');
   const prices = await lastPurchasePrices(db, lines.map((l) => l.itemId));
   return createPurchaseOrder({
     branchId: params.branchId,
