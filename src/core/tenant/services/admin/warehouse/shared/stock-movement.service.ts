@@ -40,6 +40,8 @@ export interface MovementContext {
   revertEntry?: boolean;
   /** Baja de vencidos: consume primero los lotes vencidos (lo normal es FEFO con vencidos al final) */
   expiredFirst?: boolean;
+  /** Venta: sale al costo promedio DEL ÁREA (como la valorización por almacén de ERPNext), no al del insumo */
+  useAreaCost?: boolean;
 }
 
 /** Movimientos internos: mueven stock entre áreas al costo vigente, no cambian el costo del insumo */
@@ -279,15 +281,17 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
   const qty = roundQty(ctx.qty);
   if (qty <= 0) throw new Error('La cantidad de salida debe ser mayor a cero');
 
-  const unitPrice = roundMoney(ctx.unitPrice ?? toNum(item.avgPrice));
-  const exitValue = roundMoney(qty * unitPrice);
-
   // FOR UPDATE: dos ventas simultáneas del mismo insumo y área esperan su turno (dentro de una transacción)
   const [snap] = await db
     .select()
     .from(stockSnapshot)
     .where(and(eq(stockSnapshot.itemId, ctx.itemId), eq(stockSnapshot.areaId, ctx.areaId)))
     .for('update');
+
+  const unitPrice = roundMoney(
+    ctx.useAreaCost ? (toNum(snap?.avgPrice) || toNum(item.avgPrice)) : (ctx.unitPrice ?? toNum(item.avgPrice)),
+  );
+  const exitValue = roundMoney(qty * unitPrice);
 
   const available = toNum(snap?.currentStock);
   if (available < qty && !ctx.allowNegative) {
@@ -560,4 +564,13 @@ export async function assertNoDraftMovements(db: TenantDb, areaId: number) {
   if (portioning) {
     throw new Error('Existen porcionamientos en estado GENERADO para esta área. Procésalos antes del ajuste.');
   }
+}
+
+/** Costo promedio de un insumo en un área (el del saldo del área; si no tiene, el del insumo) */
+export async function areaAvgCost(db: TenantDb, itemId: number, areaId: number): Promise<number> {
+  const [snap] = await db.select({ avg: stockSnapshot.avgPrice }).from(stockSnapshot)
+    .where(and(eq(stockSnapshot.itemId, itemId), eq(stockSnapshot.areaId, areaId)));
+  if (toNum(snap?.avg) > 0) return toNum(snap?.avg);
+  const [it] = await db.select({ avg: items.avgPrice }).from(items).where(eq(items.id, itemId));
+  return toNum(it?.avg);
 }

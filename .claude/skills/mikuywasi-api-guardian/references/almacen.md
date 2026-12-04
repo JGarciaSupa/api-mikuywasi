@@ -167,6 +167,14 @@ Las lecturas y los maestros (categorías, áreas, proveedores, unidades, crear i
 - **Quedan como decisión:**
   - Kardex físico en dos tablas (se lee unificado con `stock_ledger`).
   - Recálculo de costos manual (el kardex se ordena por hora de registro).
+- **Costo de la venta por área (2026-12-04, decisión del dueño):**
+  - Qué cambió:
+    - la descarga por venta sale al costo promedio **del área** de donde descuenta (`applyStockExit` con `useAreaCost`, saldo del área);
+    - las líneas de `sales_discharge` se costean igual (`areaAvgCost`);
+    - el costo de receta (`getRecipeById`) usa el área de producción de la sucursal.
+  - Respaldo: si el área no tiene saldo, se usa `items.avg_price`.
+  - Así cuadran el kardex del área, la descarga, el teórico vs real y el valor del stock del área (como la valorización por almacén de ERPNext).
+  - Pendiente: traslados, requerimientos, salidas, porcionamiento y producción siguen saliendo a `items.avg_price`.
 - **Reportes estilo ERPNext (hecho 2026-12-04, `reports-erp.service.ts`, permiso `almacen.kardex`):**
 
   | Reporte nuestro | Equivalente en ERPNext |

@@ -1,6 +1,6 @@
 import { eq, asc, and, desc, inArray } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { recipes, recipeLines, products, items, branchRecipeAreas, branches, measurementUnits } from '../../../../../db/tenant/schema';
+import { recipes, recipeLines, products, items, branchRecipeAreas, branches, measurementUnits, stockSnapshot } from '../../../../../db/tenant/schema';
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { toNum, roundMoney, roundQty } from './shared/numbers';
 import { toLedgerQty } from './shared/units';
@@ -40,9 +40,18 @@ async function getRecipeWithLines(id: number, branchId = 1) {
   // Costo por línea en unidad de kardex (el promedio es por unidad de kardex: 200 g × S/ 50 el kg
   // = S/ 10, no S/ 10 000) y con el rendimiento, igual que la descarga por venta.
   const yieldFactor = (toNum(recipe.yieldPct) || 100) / 100;
+  // Costo del área de producción de la sucursal (el mismo con que la venta descuenta); sin saldo en
+  // el área, el costo promedio del insumo
+  const areaAvg = new Map<number, number>();
+  if (bra?.areaId && rows.length) {
+    const snaps = await db.select({ itemId: stockSnapshot.itemId, avg: stockSnapshot.avgPrice }).from(stockSnapshot)
+      .where(and(eq(stockSnapshot.areaId, bra.areaId), inArray(stockSnapshot.itemId, rows.map((r) => r.line.itemId))));
+    for (const sn of snaps) if (toNum(sn.avg) > 0) areaAvg.set(sn.itemId, toNum(sn.avg));
+  }
   const lines = rows.map(({ conversionFactor, costUnitId, ledgerUnitId, ledgerUnit, ...row }) => {
     const ledgerQty = toLedgerQty({ conversionFactor, costUnitId, ledgerUnitId, ledgerUnit }, toNum(row.line.qty), row.line.unit) / yieldFactor;
-    return { ...row, ledgerQty: roundQty(ledgerQty), lineCost: roundMoney(ledgerQty * toNum(row.itemAvgPrice)) };
+    const cost = areaAvg.get(row.line.itemId) ?? toNum(row.itemAvgPrice);
+    return { ...row, itemAvgPrice: String(cost), ledgerQty: roundQty(ledgerQty), lineCost: roundMoney(ledgerQty * cost) };
   });
 
   let producedItemName = null;
