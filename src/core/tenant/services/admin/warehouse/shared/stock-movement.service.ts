@@ -1,3 +1,4 @@
+import { BusinessRuleError } from '@/utils/helpers';
 import { eq, and, asc, desc, or, inArray, sql } from 'drizzle-orm';
 import {
   items,
@@ -133,7 +134,7 @@ async function assertAreaNotInCount(db: TenantDb, areaId: number, documentType: 
     .where(and(eq(inventoryAdjustments.areaId, areaId), eq(inventoryAdjustments.status, 'open')))
     .limit(1);
   if (open) {
-    throw new Error(`El área está en inventario físico (ajuste ${open.code}): ciérralo o anúlalo antes de mover stock en ella`);
+    throw new BusinessRuleError(`El área está en inventario físico (ajuste ${open.code}): ciérralo o anúlalo antes de mover stock en ella`);
   }
 }
 

@@ -1,3 +1,4 @@
+import { BusinessRuleError } from '@/utils/helpers';
 import { and, eq, inArray } from 'drizzle-orm';
 import { items, measurementUnits } from '../../../../../../db/tenant/schema';
 import type { TenantDb } from '../../../../../../utils/tenant-context';
@@ -17,6 +18,6 @@ export async function assertWholeQuantities(db: TenantDb, lines: { itemId: numbe
     .where(and(inArray(items.id, fractional.map((l) => l.itemId)), eq(measurementUnits.mustBeWhole, true)));
   if (rows.length) {
     const r = rows[0];
-    throw new Error(`"${r.name}" se maneja en ${r.unit} y no admite decimales: usa una cantidad entera`);
+    throw new BusinessRuleError(`"${r.name}" se maneja en ${r.unit} y no admite decimales: usa una cantidad entera`);
   }
 }

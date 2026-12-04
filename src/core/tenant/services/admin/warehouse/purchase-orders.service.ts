@@ -1,3 +1,4 @@
+import { BusinessRuleError } from '@/utils/helpers';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   items,
@@ -89,7 +90,7 @@ export async function listPurchaseOrders(filters: { branchId?: number; status?: 
 export async function createPurchaseOrder(input: PurchaseOrderInput, actor?: AuditActor) {
   const db = getTenantDb();
   const lines = input.lines.filter((l) => l.qty > 0);
-  if (!lines.length) throw new Error('La orden de compra debe tener al menos una línea con cantidad');
+  if (!lines.length) throw new BusinessRuleError('La orden de compra debe tener al menos una línea con cantidad');
   await assertWholeQuantities(db, lines.map((l) => ({ itemId: l.itemId, qty: l.qty })));
 
   const id = await db.transaction(async (tx) => {
@@ -129,7 +130,7 @@ async function setStatus(id: number, from: Status[], to: Status, actor: AuditAct
   const db = getTenantDb();
   const order = await getOrder(id);
   if (!order) throw new Error('Orden de compra no encontrada');
-  if (!from.includes(order.status as Status)) throw new Error(`La orden OC-${id} está ${order.status} y no se puede ${label}`);
+  if (!from.includes(order.status as Status)) throw new BusinessRuleError(`La orden OC-${id} está ${order.status} y no se puede ${label}`);
   await db.update(purchaseOrders).set({
     status: to,
     ...(to === 'approved' ? { approvedAt: new Date() } : {}),
@@ -174,17 +175,17 @@ export async function createReceiptFromOrder(
   const order = await getOrder(id);
   if (!order) throw new Error('Orden de compra no encontrada');
   if (!['approved', 'partially_received'].includes(order.status)) {
-    throw new Error('Solo se reciben órdenes aprobadas o parcialmente recibidas');
+    throw new BusinessRuleError('Solo se reciben órdenes aprobadas o parcialmente recibidas');
   }
   const byLine = new Map(order.lines.map((l) => [l.id, l]));
   const wanted = doc.lines?.length
     ? doc.lines.filter((l) => l.qty > 0).map((l) => {
         const ol = byLine.get(l.orderLineId);
-        if (!ol) throw new Error(`La línea ${l.orderLineId} no pertenece a la orden OC-${id}`);
+        if (!ol) throw new BusinessRuleError(`La línea ${l.orderLineId} no pertenece a la orden OC-${id}`);
         return { ol, qty: l.qty, unitPrice: l.unitPrice ?? toNum(ol.unitPrice) };
       })
     : order.lines.filter((l) => l.pendingQty > 0).map((ol) => ({ ol, qty: ol.pendingQty, unitPrice: toNum(ol.unitPrice) }));
-  if (!wanted.length) throw new Error('No hay cantidades pendientes por recibir');
+  if (!wanted.length) throw new BusinessRuleError('No hay cantidades pendientes por recibir');
 
   const created = await createPurchaseDocument(
     {
@@ -224,7 +225,7 @@ export async function applyReceiptToOrder(tx: TenantDb, purchaseDocumentId: numb
   const [order] = await tx.select().from(purchaseOrders).where(eq(purchaseOrders.id, doc.purchaseOrderId)).for('update');
   if (!order) return;
   if (sign === 1 && !['approved', 'partially_received'].includes(order.status)) {
-    throw new Error(`La orden OC-${order.id} está ${order.status}: no admite más recepciones`);
+    throw new BusinessRuleError(`La orden OC-${order.id} está ${order.status}: no admite más recepciones`);
   }
   const tolerance = Math.max(0, toNum(await getSetting('over_receipt_allowance_pct', tx))) / 100;
 
@@ -239,7 +240,7 @@ export async function applyReceiptToOrder(tx: TenantDb, purchaseDocumentId: numb
     const newReceived = roundQty(toNum(ol.receivedQty) + sign * toNum(dl.qty));
     if (sign === 1 && newReceived > toNum(ol.qty) * (1 + tolerance) + 0.0005) {
       const [it] = await tx.select({ name: items.shortDescription }).from(items).where(eq(items.id, ol.itemId));
-      throw new Error(
+      throw new BusinessRuleError(
         `"${it?.name ?? `insumo #${ol.itemId}`}": se pidieron ${toNum(ol.qty)} y con esta recepción serían ${newReceived} ` +
         `(tolerancia ${roundMoney(tolerance * 100, 2)}%). Corrige la cantidad o sube la tolerancia en la configuración del almacén.`,
       );

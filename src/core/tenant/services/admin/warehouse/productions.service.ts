@@ -1,3 +1,4 @@
+import { BusinessRuleError } from '@/utils/helpers';
 import { and, desc, eq } from 'drizzle-orm';
 import { items, productions, recipeLines, recipes, storageAreas } from '../../../../../db/tenant/schema';
 import { getTenantDb } from '../../../../../utils/tenant-context';
@@ -23,19 +24,19 @@ export async function produceRecipe(
 ) {
   const db = getTenantDb();
   const batches = roundQty(params.batches);
-  if (!(batches > 0)) throw new Error('La cantidad de tandas debe ser mayor a cero');
+  if (!(batches > 0)) throw new BusinessRuleError('La cantidad de tandas debe ser mayor a cero');
 
   const [recipe] = await db.select().from(recipes).where(eq(recipes.id, params.recipeId));
   if (!recipe) throw new Error('Receta no encontrada');
   if (recipe.type !== 'production' || !recipe.producedItemId) {
-    throw new Error('Solo se producen recetas de producción con insumo producido');
+    throw new BusinessRuleError('Solo se producen recetas de producción con insumo producido');
   }
-  if (!recipe.isActive) throw new Error('La receta está inactiva');
+  if (!recipe.isActive) throw new BusinessRuleError('La receta está inactiva');
   const [area] = await db.select({ id: storageAreas.id }).from(storageAreas).where(eq(storageAreas.id, params.areaId));
   if (!area) throw new Error('Área de almacén no encontrada');
 
   const lines = await db.select().from(recipeLines).where(eq(recipeLines.recipeId, recipe.id));
-  if (!lines.length) throw new Error('La receta no tiene ingredientes');
+  if (!lines.length) throw new BusinessRuleError('La receta no tiene ingredientes');
 
   const outputQty = roundQty((toNum(recipe.servings) || 1) * batches);
   const yieldFactor = (toNum(recipe.yieldPct) || 100) / 100;
@@ -142,7 +143,7 @@ export async function voidProduction(id: number, actor?: AuditActor) {
   const db = getTenantDb();
   const [prod] = await db.select().from(productions).where(eq(productions.id, id));
   if (!prod) throw new Error('Producción no encontrada');
-  if (prod.status === 'voided') throw new Error('La producción ya está anulada');
+  if (prod.status === 'voided') throw new BusinessRuleError('La producción ya está anulada');
 
   const [voided] = await db.transaction(async (tx) => {
     await lockDocumentStatus(tx, 'productions', id, ['processed'], 'La producción');

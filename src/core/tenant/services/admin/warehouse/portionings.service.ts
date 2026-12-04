@@ -1,3 +1,4 @@
+import { BusinessRuleError } from '@/utils/helpers';
 import { eq, desc, and } from 'drizzle-orm';
 import {
   portionings,
@@ -65,7 +66,7 @@ export async function createPortioning(
     // el resto (antes restaba el número de porciones a los kilos de entrada)
     const outputQty = roundQty(lines.reduce((s, l) => s + l.equivalent * l.portionCount, 0));
     if (outputQty > header.inputQty + 0.0005) {
-      throw new Error(`Las porciones suman ${outputQty} y la entrada es ${header.inputQty}: revisa el equivalente o el número de porciones`);
+      throw new BusinessRuleError(`Las porciones suman ${outputQty} y la entrada es ${header.inputQty}: revisa el equivalente o el número de porciones`);
     }
     const waste = roundQty(header.inputQty - outputQty);
     const wastePct = header.inputQty > 0 ? roundMoney((waste / header.inputQty) * 100, 2) : 0;
@@ -173,7 +174,7 @@ export async function processPortioning(id: number, actor?: AuditActor) {
     // costo por porción = costo total × equivalente / lo usado. Un precio unitario explícito manda.
     const used = doc.lines.reduce((s, l) => s + toNum(l.equivalent) * toNum(l.portionCount), 0);
     if (used > inputQty + 0.0005) {
-      throw new Error(`Las porciones suman ${roundQty(used)} y la entrada es ${inputQty}: revisa el equivalente o el número de porciones`);
+      throw new BusinessRuleError(`Las porciones suman ${roundQty(used)} y la entrada es ${inputQty}: revisa el equivalente o el número de porciones`);
     }
     const sourceCost = inputQty * sourcePrice;
     for (const line of doc.lines) {

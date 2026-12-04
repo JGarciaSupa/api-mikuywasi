@@ -1,3 +1,4 @@
+import { BusinessRuleError } from '@/utils/helpers';
 import { eq, desc, and } from 'drizzle-orm';
 import {
   inventoryAdjustments,
@@ -58,7 +59,7 @@ export async function openInventoryAdjustment(
   await assertNoDraftMovements(db, params.areaId);
   const [openOne] = await db.select({ code: inventoryAdjustments.code }).from(inventoryAdjustments)
     .where(and(eq(inventoryAdjustments.areaId, params.areaId), eq(inventoryAdjustments.status, 'open'))).limit(1);
-  if (openOne) throw new Error(`El área ya tiene un inventario abierto (${openOne.code}): ciérralo o anúlalo antes de abrir otro`);
+  if (openOne) throw new BusinessRuleError(`El área ya tiene un inventario abierto (${openOne.code}): ciérralo o anúlalo antes de abrir otro`);
 
   const snapshots = await db
     .select()

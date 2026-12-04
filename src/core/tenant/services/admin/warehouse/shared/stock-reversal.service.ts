@@ -1,3 +1,4 @@
+import { BusinessRuleError } from '@/utils/helpers';
 import { and, eq, gte, isNull, lte } from 'drizzle-orm';
 import { areaLedger, items, mainLedger } from '../../../../../../db/tenant/schema';
 import type { TenantDb } from '../../../../../../utils/tenant-context';
@@ -86,11 +87,11 @@ export async function reverseSourceMovements(tx: TenantDb, p: ReverseSourceParam
     .where(and(eq(areaLedger.sourceType, voidType), eq(areaLedger.sourceId, sourceId))).limit(1);
   const [alreadyMain] = await tx.select({ id: mainLedger.id }).from(mainLedger)
     .where(and(eq(mainLedger.sourceType, voidType), eq(mainLedger.sourceId, sourceId))).limit(1);
-  if (already || alreadyMain) throw new Error('El documento ya fue anulado en el kardex');
+  if (already || alreadyMain) throw new BusinessRuleError('El documento ya fue anulado en el kardex');
 
   const rows = await findMovements(tx, p);
   if (!rows.length) {
-    throw new Error('No se encontraron los movimientos de este documento en el kardex: no se puede anular automáticamente');
+    throw new BusinessRuleError('No se encontraron los movimientos de este documento en el kardex: no se puede anular automáticamente');
   }
 
   // Del último al primero (un porcionamiento revierte primero las porciones y luego repone el origen)
@@ -126,7 +127,7 @@ export async function reverseSourceMovements(tx: TenantDb, p: ReverseSourceParam
         const msg = e instanceof Error ? e.message : String(e);
         if (!msg.startsWith('Stock insuficiente')) throw e;
         const [item] = await tx.select({ name: items.shortDescription }).from(items).where(eq(items.id, r.itemId));
-        throw new Error(`No se puede anular: "${item?.name ?? `insumo #${r.itemId}`}" ya se usó después de este documento. ${msg}`);
+        throw new BusinessRuleError(`No se puede anular: "${item?.name ?? `insumo #${r.itemId}`}" ya se usó después de este documento. ${msg}`);
       }
     }
     if (exitQty > 0) {
