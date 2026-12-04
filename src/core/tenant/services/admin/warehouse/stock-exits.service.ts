@@ -136,7 +136,8 @@ export async function processStockExit(id: number, actor?: AuditActor, opts: { e
           itemId: line.itemId,
           areaId: doc.areaId,
           qty,
-          unitPrice: toNum(line.costValue) / (qty || 1) || toNum(item?.avgPrice),
+          // Valor indicado en la salida o, si no, el costo del área (valorización por área)
+          ...(toNum(line.costValue) > 0 ? { unitPrice: toNum(line.costValue) / qty } : { useAreaCost: true }),
           documentType: 'salida',
           expiredFirst: opts.expiredFirst,
           documentNumber: docNumber,

@@ -40,6 +40,8 @@ export interface MovementContext {
   revertEntry?: boolean;
   /** Baja de vencidos: consume primero los lotes vencidos (lo normal es FEFO con vencidos al final) */
   expiredFirst?: boolean;
+  /** Venta: sale al costo promedio DEL ÁREA (como la valorización por almacén de ERPNext), no al del insumo */
+  useAreaCost?: boolean;
 }
 
 /** Movimientos internos: mueven stock entre áreas al costo vigente, no cambian el costo del insumo */
@@ -183,8 +185,15 @@ export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
 
     const prevLedgerStock = toNum(lastMain?.currentStock);
     const ledgerStock = roundQty(prevLedgerStock + qty);
+    // Valorización por área: el kardex del central guarda el costo promedio DEL central
+    const [snapPre] = await db.select({ stock: stockSnapshot.currentStock, avg: stockSnapshot.avgPrice }).from(stockSnapshot)
+      .where(and(eq(stockSnapshot.itemId, ctx.itemId), eq(stockSnapshot.areaId, ctx.areaId)));
+    const centralAvg = weightedAveragePrice(toNum(snapPre?.stock), toNum(snapPre?.avg) || globalAvg, qty, unitPrice);
 
     await db.insert(mainLedger).values({
+      // Hora real de escritura (no la de inicio de la transacción): con movimientos simultáneos del
+      // mismo insumo, el que esperó su turno queda después en el kardex
+      recordedAt: sql`clock_timestamp()`,
       branchId: ctx.branchId,
       warehouseId: area.warehouseId,
       itemId: ctx.itemId,
@@ -199,7 +208,7 @@ export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
       entryValue: String(entryValue),
       exitValue: '0',
       currentStock: String(ledgerStock),
-      avgPrice: String(newGlobalAvg),
+      avgPrice: String(centralAvg),
       ...sourceCols(ctx),
     });
 
@@ -217,6 +226,9 @@ export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
     const ledgerStock = roundQty(prevLedgerStock + qty);
 
     await db.insert(areaLedger).values({
+      // Hora real de escritura (no la de inicio de la transacción): con movimientos simultáneos del
+      // mismo insumo, el que esperó su turno queda después en el kardex
+      recordedAt: sql`clock_timestamp()`,
       branchId: ctx.branchId,
       itemId: ctx.itemId,
       areaId: ctx.areaId,
@@ -279,15 +291,17 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
   const qty = roundQty(ctx.qty);
   if (qty <= 0) throw new Error('La cantidad de salida debe ser mayor a cero');
 
-  const unitPrice = roundMoney(ctx.unitPrice ?? toNum(item.avgPrice));
-  const exitValue = roundMoney(qty * unitPrice);
-
   // FOR UPDATE: dos ventas simultáneas del mismo insumo y área esperan su turno (dentro de una transacción)
   const [snap] = await db
     .select()
     .from(stockSnapshot)
     .where(and(eq(stockSnapshot.itemId, ctx.itemId), eq(stockSnapshot.areaId, ctx.areaId)))
     .for('update');
+
+  const unitPrice = roundMoney(
+    ctx.useAreaCost ? (toNum(snap?.avgPrice) || toNum(item.avgPrice)) : (ctx.unitPrice ?? toNum(item.avgPrice)),
+  );
+  const exitValue = roundMoney(qty * unitPrice);
 
   const available = toNum(snap?.currentStock);
   if (available < qty && !ctx.allowNegative) {
@@ -314,6 +328,9 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
     const ledgerStock = roundQty(ctx.allowNegative ? prevLedgerStock - qty : Math.max(0, prevLedgerStock - qty));
 
     await db.insert(mainLedger).values({
+      // Hora real de escritura (no la de inicio de la transacción): con movimientos simultáneos del
+      // mismo insumo, el que esperó su turno queda después en el kardex
+      recordedAt: sql`clock_timestamp()`,
       branchId: ctx.branchId,
       warehouseId: area.warehouseId,
       itemId: ctx.itemId,
@@ -328,7 +345,7 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
       entryValue: '0',
       exitValue: String(exitValue),
       currentStock: String(ledgerStock),
-      avgPrice: String(globalAvg),
+      avgPrice: String(toNum(snap?.avgPrice) || globalAvg),
       ...sourceCols(ctx),
     });
   } else {
@@ -344,6 +361,9 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
     const areaAvg = toNum(lastArea?.avgPrice) || globalAvg;
 
     await db.insert(areaLedger).values({
+      // Hora real de escritura (no la de inicio de la transacción): con movimientos simultáneos del
+      // mismo insumo, el que esperó su turno queda después en el kardex
+      recordedAt: sql`clock_timestamp()`,
       branchId: ctx.branchId,
       itemId: ctx.itemId,
       areaId: ctx.areaId,
@@ -362,7 +382,16 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
     });
   }
 
-  await upsertStockSnapshot(db, ctx.branchId, ctx.itemId, ctx.areaId, -qty, toNum(snap?.avgPrice) || globalAvg);
+  // Anular un ingreso deshace su efecto en el costo DEL ÁREA, también si el ingreso fue un traslado o
+  // requerimiento (el destino vuelve a su costo). El costo general solo se revierte en ingresos externos.
+  let areaAvgAfter = toNum(snap?.avgPrice) || globalAvg;
+  if (ctx.revertEntry) {
+    const remaining = available - qty;
+    if (remaining > 0) {
+      areaAvgAfter = roundMoney(Math.max(0, (available * areaAvgAfter - qty * unitPrice) / remaining));
+    }
+  }
+  await upsertStockSnapshot(db, ctx.branchId, ctx.itemId, ctx.areaId, -qty, areaAvgAfter);
 
   // Anular un ingreso deshace su efecto en el costo promedio del insumo
   if (ctx.revertEntry && !INTERNAL_MOVEMENTS.has(ctx.documentType)) {
@@ -560,4 +589,13 @@ export async function assertNoDraftMovements(db: TenantDb, areaId: number) {
   if (portioning) {
     throw new Error('Existen porcionamientos en estado GENERADO para esta área. Procésalos antes del ajuste.');
   }
+}
+
+/** Costo promedio de un insumo en un área (el del saldo del área; si no tiene, el del insumo) */
+export async function areaAvgCost(db: TenantDb, itemId: number, areaId: number): Promise<number> {
+  const [snap] = await db.select({ avg: stockSnapshot.avgPrice }).from(stockSnapshot)
+    .where(and(eq(stockSnapshot.itemId, itemId), eq(stockSnapshot.areaId, areaId)));
+  if (toNum(snap?.avg) > 0) return toNum(snap?.avg);
+  const [it] = await db.select({ avg: items.avgPrice }).from(items).where(eq(items.id, itemId));
+  return toNum(it?.avg);
 }

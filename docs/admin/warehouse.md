@@ -118,6 +118,13 @@ Ver también: [`gastropro360_flujos.md`](../../gastropro360_flujos.md) (flujos e
 
 **Descarga automática (desde 2026-12-03):** se descuenta al **crear** el pedido y se ajusta sola al editarlo (agregar, quitar, cambiar cantidad, anular ítem, mover ítems) y al cancelarlo, con `syncOrderDischarge`. Lo ya descontado se lee del kardex (`DV-<pedido>`, `DV-ADJ-<pedido>`, `DV-VOID-<pedido>`) y solo se mueve la diferencia. Si falta stock, la venta se descuenta igual (el área queda en negativo) y el pedido devuelve el aviso; compras, traslados, salidas y ajustes nunca dejan negativo.
 
+**Valorización por área (desde 2026-12-04):**
+- Cada insumo tiene su costo promedio en cada área. Todas las salidas (venta, traslado, requerimiento, salida, porcionamiento, producción, ajuste) usan el costo del área de origen.
+- Traslados y requerimientos entran al destino con ese costo.
+- `items.avgPrice` es el promedio general (respaldo).
+
+**Costo de la venta (desde 2026-12-04):** la descarga sale al costo promedio del área de donde descuenta (si el área no tiene saldo, el costo del insumo). El costo de receta usa el área de producción de la sucursal. `GET /sales-discharge` devuelve además `orderCode` (número del pedido) y `orderTotal` (importe de venta).
+
 **Permisos:** crear, editar, procesar o anular documentos exige el permiso de su pantalla (`almacen.compras`, `requerimientos`, `traslados`, `salidas`, `porcionamientos`, `ajustes_inventario`, `recetas`, `descargas_venta`, `configuracion`; refrescar lotes: `almacen.kardex`). Las lecturas y los maestros no cambian.
 
 ---
