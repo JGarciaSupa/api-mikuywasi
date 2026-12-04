@@ -161,6 +161,22 @@ Ver también: [`gastropro360_flujos.md`](../../gastropro360_flujos.md) (flujos e
 | POST | `/periods/reopen-last` | `configuracion` | Reabre el último mes cerrado |
 | POST | `/items/recalculate-costs?apply=true` | `configuracion` | Recalcula el costo promedio desde el kardex (sin `apply`: vista previa) |
 
+**Reportes estilo ERPNext** (`almacen.kardex`, desde 2026-12-04):
+
+| Ruta | Equivalente en ERPNext | Parámetros |
+|---|---|---|
+| `GET /reports/summary` | Tarjetas del workspace | — |
+| `GET /reports/stock-balance` | Stock Balance | `from`, `to` |
+| `GET /reports/stock-ageing` | Stock Ageing | `date`, `ranges=30,60,90` |
+| `GET /reports/stock-analytics` | Stock Analytics | `from`, `to`, `period=month\|week`, `measure=qty\|value` |
+| `GET /reports/recommended-reorder` | Itemwise Recommended Reorder Level | `leadDays`, `safetyDays`, `lookbackDays` |
+| `POST /reports/recommended-reorder/apply` | (permiso `gestionar_insumos`) | `{ itemIds? }` |
+| `GET /reports/purchases` | Purchase Analytics / Item-wise Purchase History | `from`, `to`, `groupBy=supplier\|item` |
+| `GET /reports/pending` | Requested Items to Order and Receive | — |
+| `GET /reports/balance-audit` | Incorrect Balance Qty | — |
+
+Todos aceptan `areaId` y `branchId` opcionales.
+
 **Reportes** (`almacen.kardex`): `GET /reports/{stock-valued?date=|theoretical-vs-real?from=&to=|waste?from=&to=|expiring?days=|possible-portions?branchId=|rotation?from=&to=}`, todos con `areaId` opcional.
 
 **Reglas**

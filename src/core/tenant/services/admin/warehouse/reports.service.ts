@@ -8,10 +8,10 @@ import { toLedgerQty } from './shared/units';
  * `stock_ledger` (kardex unificado) y los saldos actuales. Fechas en hora de Lima.
  */
 
-const TZ = 'America/Lima';
-const startOf = (d: string) => sql`(${d}::date)::timestamp AT TIME ZONE ${TZ}`;
-const endOf = (d: string) => sql`((${d}::date + 1)::timestamp AT TIME ZONE ${TZ})`;
-const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+export const TZ = 'America/Lima';
+export const startOf = (d: string) => sql`(${d}::date)::timestamp AT TIME ZONE ${TZ}`;
+export const endOf = (d: string) => sql`((${d}::date + 1)::timestamp AT TIME ZONE ${TZ})`;
+export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
 
 export interface ReportFilters {
   from?: string;
@@ -22,8 +22,8 @@ export interface ReportFilters {
   days?: number;
 }
 
-const areaFilter = (f: ReportFilters, col = sql`sl.area_id`) => (f.areaId ? sql` AND ${col} = ${f.areaId}` : sql``);
-const branchAreaFilter = (f: ReportFilters) =>
+export const areaFilter = (f: ReportFilters, col = sql`sl.area_id`) => (f.areaId ? sql` AND ${col} = ${f.areaId}` : sql``);
+export const branchAreaFilter = (f: ReportFilters) =>
   f.branchId ? sql` AND (w.branch_id = ${f.branchId} OR w.branch_id IS NULL)` : sql``;
 
 /** 1. Stock valorizado a una fecha (o actual): último saldo de cada insumo y área */
@@ -65,7 +65,7 @@ async function netByType(f: ReportFilters & { from: string; to: string }) {
   return res.rows;
 }
 
-async function itemAreaNames(itemIds: number[], areaIds: number[]) {
+export async function itemAreaNames(itemIds: number[], areaIds: number[]) {
   const db = getTenantDb();
   if (!itemIds.length) return { items: new Map<number, { code: string; name: string; unit: string }>(), areas: new Map<number, string>() };
   const it = await db.execute<{ id: number; code: string; name: string; unit: string | null }>(sql`
@@ -245,7 +245,7 @@ export async function possiblePortions(f: ReportFilters & { branchId: number }) 
   return [...byProduct.values()].sort((a, b) => a.portions - b.portions || a.productName.localeCompare(b.productName));
 }
 
-const CONSUMPTION = new Set(['descarga_venta', 'reverso_descarga', 'salida', 'anulacion_salida', 'produccion', 'anulacion_produccion', 'porcionamiento', 'anulacion_porcionamiento']);
+export const CONSUMPTION = new Set(['descarga_venta', 'reverso_descarga', 'salida', 'anulacion_salida', 'produccion', 'anulacion_produccion', 'porcionamiento', 'anulacion_porcionamiento']);
 
 /** 7. Rotación y días de cobertura por insumo y área en el periodo */
 export async function rotation(f: ReportFilters & { from: string; to: string }) {
