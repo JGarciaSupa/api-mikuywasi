@@ -559,6 +559,9 @@ export async function listSalesDischarges(filters: {
     .select({
       id: salesDischarge.id,
       orderId: salesDischarge.orderId,
+      // Número visible del pedido (#20260118) y su importe de venta: costo vs precio cobrado
+      orderCode: orders.trackingCode,
+      orderTotal: orders.total,
       areaId: salesDischarge.areaId,
       areaName: storageAreas.name,
       date: salesDischarge.date,
@@ -570,6 +573,7 @@ export async function listSalesDischarges(filters: {
     })
     .from(salesDischarge)
     .leftJoin(storageAreas, eq(salesDischarge.areaId, storageAreas.id))
+    .leftJoin(orders, eq(salesDischarge.orderId, orders.id))
     .where(where)
     .orderBy(desc(salesDischarge.createdAt))
     .limit(lim)
