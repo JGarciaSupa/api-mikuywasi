@@ -70,7 +70,7 @@ export async function produceRecipe(
           itemId: line.itemId,
           areaId: params.areaId,
           qty,
-          unitPrice: toNum(item.avgPrice),
+          useAreaCost: true,
           documentType: 'produccion',
           documentNumber: docNumber,
           originDest: `Producción ${recipe.name ?? ''}`.trim().slice(0, 100),

@@ -174,7 +174,17 @@ Las lecturas y los maestros (categorías, áreas, proveedores, unidades, crear i
     - el costo de receta (`getRecipeById`) usa el área de producción de la sucursal.
   - Respaldo: si el área no tiene saldo, se usa `items.avg_price`.
   - Así cuadran el kardex del área, la descarga, el teórico vs real y el valor del stock del área (como la valorización por almacén de ERPNext).
-  - Pendiente: traslados, requerimientos, salidas, porcionamiento y producción siguen saliendo a `items.avg_price`.
+- **Valorización por área en todo el almacén (2026-12-04), como ERPNext (costo por insumo y almacén):**
+  - Salidas al costo del área de origen (`useAreaCost` / `areaAvgCost`):
+    - traslados y requerimientos salen al costo del área origen y **entran al destino con ese mismo costo**, que se promedia allí;
+    - las salidas usan el valor indicado o el costo del área;
+    - el porcionamiento usa el costo del origen en su área;
+    - la producción consume los insumos al costo del área;
+    - los ajustes van al costo actual del área.
+  - El kardex del central guarda el costo del central.
+  - Anular un ingreso deshace su efecto también en el costo del área.
+  - `items.avg_price` queda como promedio general (respaldo cuando el área no tiene saldo, e informativo).
+  - El kardex registra la hora real de escritura (`clock_timestamp()`): con movimientos simultáneos, el orden coincide con el saldo.
 - **Reportes estilo ERPNext (hecho 2026-12-04, `reports-erp.service.ts`, permiso `almacen.kardex`):**
 
   | Reporte nuestro | Equivalente en ERPNext |
