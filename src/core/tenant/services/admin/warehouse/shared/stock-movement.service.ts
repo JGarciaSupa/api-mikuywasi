@@ -382,9 +382,10 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
     });
   }
 
-  // Anular un ingreso también deshace su efecto en el costo DEL ÁREA (valorización por área)
+  // Anular un ingreso deshace su efecto en el costo DEL ÁREA, también si el ingreso fue un traslado o
+  // requerimiento (el destino vuelve a su costo). El costo general solo se revierte en ingresos externos.
   let areaAvgAfter = toNum(snap?.avgPrice) || globalAvg;
-  if (ctx.revertEntry && !INTERNAL_MOVEMENTS.has(ctx.documentType)) {
+  if (ctx.revertEntry) {
     const remaining = available - qty;
     if (remaining > 0) {
       areaAvgAfter = roundMoney(Math.max(0, (available * areaAvgAfter - qty * unitPrice) / remaining));
