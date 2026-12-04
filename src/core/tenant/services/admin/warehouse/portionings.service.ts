@@ -13,7 +13,7 @@ import { lockDocumentStatus } from './shared/doc-lock';
 import { assertWholeQuantities } from './shared/whole-units';
 import { reverseSourceMovements } from './shared/stock-reversal.service';
 import { assertPeriodOpen } from './periods.service';
-import { applyStockEntry, applyStockExit } from './shared/stock-movement.service';
+import { applyStockEntry, applyStockExit, areaAvgCost } from './shared/stock-movement.service';
 import { fetchItemWithUnits } from './shared/item-select';
 import type { AuditActor } from './types';
 
@@ -153,7 +153,8 @@ export async function processPortioning(id: number, actor?: AuditActor) {
     await lockDocumentStatus(tx, 'portionings', id, ['draft'], 'El porcionamiento');
     const source = await fetchItemWithUnits(tx, doc.sourceItemId);
     const inputQty = toNum(doc.inputQty);
-    const sourcePrice = toNum(source?.avgPrice);
+    // Costo del insumo origen en el área donde se porciona (valorización por área)
+    const sourcePrice = await areaAvgCost(tx, doc.sourceItemId, doc.areaId);
 
     await applyStockExit(
       {

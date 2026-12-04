@@ -185,8 +185,15 @@ export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
 
     const prevLedgerStock = toNum(lastMain?.currentStock);
     const ledgerStock = roundQty(prevLedgerStock + qty);
+    // Valorización por área: el kardex del central guarda el costo promedio DEL central
+    const [snapPre] = await db.select({ stock: stockSnapshot.currentStock, avg: stockSnapshot.avgPrice }).from(stockSnapshot)
+      .where(and(eq(stockSnapshot.itemId, ctx.itemId), eq(stockSnapshot.areaId, ctx.areaId)));
+    const centralAvg = weightedAveragePrice(toNum(snapPre?.stock), toNum(snapPre?.avg) || globalAvg, qty, unitPrice);
 
     await db.insert(mainLedger).values({
+      // Hora real de escritura (no la de inicio de la transacción): con movimientos simultáneos del
+      // mismo insumo, el que esperó su turno queda después en el kardex
+      recordedAt: sql`clock_timestamp()`,
       branchId: ctx.branchId,
       warehouseId: area.warehouseId,
       itemId: ctx.itemId,
@@ -201,7 +208,7 @@ export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
       entryValue: String(entryValue),
       exitValue: '0',
       currentStock: String(ledgerStock),
-      avgPrice: String(newGlobalAvg),
+      avgPrice: String(centralAvg),
       ...sourceCols(ctx),
     });
 
@@ -219,6 +226,9 @@ export async function applyStockEntry(ctx: MovementContext, tx?: TenantDb) {
     const ledgerStock = roundQty(prevLedgerStock + qty);
 
     await db.insert(areaLedger).values({
+      // Hora real de escritura (no la de inicio de la transacción): con movimientos simultáneos del
+      // mismo insumo, el que esperó su turno queda después en el kardex
+      recordedAt: sql`clock_timestamp()`,
       branchId: ctx.branchId,
       itemId: ctx.itemId,
       areaId: ctx.areaId,
@@ -318,6 +328,9 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
     const ledgerStock = roundQty(ctx.allowNegative ? prevLedgerStock - qty : Math.max(0, prevLedgerStock - qty));
 
     await db.insert(mainLedger).values({
+      // Hora real de escritura (no la de inicio de la transacción): con movimientos simultáneos del
+      // mismo insumo, el que esperó su turno queda después en el kardex
+      recordedAt: sql`clock_timestamp()`,
       branchId: ctx.branchId,
       warehouseId: area.warehouseId,
       itemId: ctx.itemId,
@@ -332,7 +345,7 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
       entryValue: '0',
       exitValue: String(exitValue),
       currentStock: String(ledgerStock),
-      avgPrice: String(globalAvg),
+      avgPrice: String(toNum(snap?.avgPrice) || globalAvg),
       ...sourceCols(ctx),
     });
   } else {
@@ -348,6 +361,9 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
     const areaAvg = toNum(lastArea?.avgPrice) || globalAvg;
 
     await db.insert(areaLedger).values({
+      // Hora real de escritura (no la de inicio de la transacción): con movimientos simultáneos del
+      // mismo insumo, el que esperó su turno queda después en el kardex
+      recordedAt: sql`clock_timestamp()`,
       branchId: ctx.branchId,
       itemId: ctx.itemId,
       areaId: ctx.areaId,
@@ -366,7 +382,15 @@ export async function applyStockExit(ctx: MovementContext, tx?: TenantDb) {
     });
   }
 
-  await upsertStockSnapshot(db, ctx.branchId, ctx.itemId, ctx.areaId, -qty, toNum(snap?.avgPrice) || globalAvg);
+  // Anular un ingreso también deshace su efecto en el costo DEL ÁREA (valorización por área)
+  let areaAvgAfter = toNum(snap?.avgPrice) || globalAvg;
+  if (ctx.revertEntry && !INTERNAL_MOVEMENTS.has(ctx.documentType)) {
+    const remaining = available - qty;
+    if (remaining > 0) {
+      areaAvgAfter = roundMoney(Math.max(0, (available * areaAvgAfter - qty * unitPrice) / remaining));
+    }
+  }
+  await upsertStockSnapshot(db, ctx.branchId, ctx.itemId, ctx.areaId, -qty, areaAvgAfter);
 
   // Anular un ingreso deshace su efecto en el costo promedio del insumo
   if (ctx.revertEntry && !INTERNAL_MOVEMENTS.has(ctx.documentType)) {

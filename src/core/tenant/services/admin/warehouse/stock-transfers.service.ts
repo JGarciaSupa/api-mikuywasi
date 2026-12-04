@@ -154,16 +154,15 @@ export async function processStockTransfer(id: number, actor?: AuditActor) {
       const qty = toNum(line.ledgerQty);
       if (qty <= 0) continue;
 
-      const [item] = await tx.select().from(items).where(eq(items.id, line.itemId));
-      const price = toNum(item?.avgPrice);
-
-      await applyStockExit(
+      // Valorización por área (como ERPNext): sale al costo del área de origen y entra al destino
+      // con ese mismo costo, que se promedia con lo que ya había allí
+      const out = await applyStockExit(
         {
           branchId: tr.sourceBranchId,
           itemId: line.itemId,
           areaId: tr.sourceAreaId,
           qty,
-          unitPrice: price,
+          useAreaCost: true,
           documentType: 'transferencia',
           documentNumber: docNumber,
           sourceType: 'transfer', sourceId: id,
@@ -178,7 +177,7 @@ export async function processStockTransfer(id: number, actor?: AuditActor) {
           itemId: line.itemId,
           areaId: tr.targetAreaId,
           qty,
-          unitPrice: price,
+          unitPrice: out.unitPrice,
           documentType: 'transferencia',
           documentNumber: docNumber,
           sourceType: 'transfer', sourceId: id,

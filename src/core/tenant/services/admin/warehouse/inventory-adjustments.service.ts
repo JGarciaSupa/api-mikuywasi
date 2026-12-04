@@ -15,8 +15,7 @@ import { assertPeriodOpen } from './periods.service';
 import {
   applyStockEntry,
   applyStockExit,
-  assertNoDraftMovements,
-} from './shared/stock-movement.service';
+  assertNoDraftMovements, areaAvgCost } from './shared/stock-movement.service';
 import type { AuditActor } from './types';
 
 async function getAdjustmentWithLines(id: number, txClient?: any) {
@@ -167,8 +166,8 @@ export async function closeInventoryAdjustment(id: number, actor?: AuditActor) {
       const diff = roundQty(toNum(line.finalStock) - toNum(snap?.stock));
       if (diff === 0) continue;
 
-      const [item] = await tx.select().from(items).where(eq(items.id, line.itemId));
-      const price = toNum(line.avgPrice) || toNum(item?.avgPrice);
+      // Faltantes y sobrantes al costo actual del área (valorización por área)
+      const price = await areaAvgCost(tx, line.itemId, adj.areaId);
 
       if (diff > 0) {
         await applyStockEntry(

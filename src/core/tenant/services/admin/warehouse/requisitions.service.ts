@@ -189,15 +189,14 @@ export async function processRequisition(id: number, actor?: AuditActor) {
         throw new Error(`El artículo ${line.itemId} no está asignado al área solicitante`);
       }
 
-      const [item] = await tx.select().from(items).where(eq(items.id, line.itemId));
-
-      await applyStockExit(
+      // Sale del central a su costo y entra al área solicitante con ese mismo costo (valorización por área)
+      const out = await applyStockExit(
         {
           branchId: req.branchId,
           itemId: line.itemId,
           areaId: central.id,
           qty: served,
-          unitPrice: toNum(item?.avgPrice),
+          useAreaCost: true,
           documentType: 'requerimiento',
           documentNumber: docNumber,
           sourceType: 'requisition', sourceId: id,
@@ -212,7 +211,7 @@ export async function processRequisition(id: number, actor?: AuditActor) {
           itemId: line.itemId,
           areaId: req.areaId,
           qty: served,
-          unitPrice: toNum(item?.avgPrice),
+          unitPrice: out.unitPrice,
           documentType: 'requerimiento',
           documentNumber: docNumber,
           sourceType: 'requisition', sourceId: id,
