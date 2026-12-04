@@ -166,6 +166,16 @@ routes.get('/reports/waste', kardexPerm, planning.reportWaste);
 routes.get('/reports/expiring', kardexPerm, planning.reportExpiring);
 routes.get('/reports/possible-portions', kardexPerm, planning.reportPossiblePortions);
 routes.get('/reports/rotation', kardexPerm, planning.reportRotation);
+// Reportes estilo ERPNext (Stock Balance, Ageing, Analytics, Recommended Reorder, Purchase Analytics, pendientes, auditoría, resumen)
+routes.get('/reports/stock-balance', kardexPerm, planning.reportStockBalance);
+routes.get('/reports/stock-ageing', kardexPerm, planning.reportStockAgeing);
+routes.get('/reports/stock-analytics', kardexPerm, planning.reportStockAnalytics);
+routes.get('/reports/recommended-reorder', kardexPerm, planning.reportRecommendedReorder);
+routes.post('/reports/recommended-reorder/apply', requirePermission('almacen', 'almacen.gestionar_insumos'), planning.applyRecommendedReorder);
+routes.get('/reports/purchases', kardexPerm, planning.reportPurchases);
+routes.get('/reports/pending', kardexPerm, planning.reportPending);
+routes.get('/reports/balance-audit', kardexPerm, planning.reportBalanceAudit);
+routes.get('/reports/summary', kardexPerm, planning.reportSummary);
 
 // ── Configuración del almacén ────────────────────────────────────────────────
 routes.get('/settings', recipesLedger.listSettings);

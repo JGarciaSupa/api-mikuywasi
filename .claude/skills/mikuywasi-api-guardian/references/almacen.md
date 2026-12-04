@@ -167,6 +167,21 @@ Las lecturas y los maestros (categorías, áreas, proveedores, unidades, crear i
 - **Quedan como decisión:**
   - Kardex físico en dos tablas (se lee unificado con `stock_ledger`).
   - Recálculo de costos manual (el kardex se ordena por hora de registro).
+- **Reportes estilo ERPNext (hecho 2026-12-04, `reports-erp.service.ts`, permiso `almacen.kardex`):**
+
+  | Reporte nuestro | Equivalente en ERPNext |
+  |---|---|
+  | Resumen (tarjetas) | Workspace de Stock |
+  | Balance | Stock Balance |
+  | Antigüedad (cola FIFO desde el kardex) | Stock Ageing |
+  | Evolución por mes o semana | Stock Analytics |
+  | Mínimo recomendado | Itemwise Recommended Reorder Level |
+  | Compras por proveedor o insumo | Purchase Analytics / Item-wise Purchase History |
+  | Pendientes | Requested Items to Order and Receive |
+  | Auditoría de saldos | Incorrect Balance Qty / Invariant Check |
+
+  - Mínimo recomendado = consumo diario × (días de entrega + seguridad). Se aplica como punto de reorden con `POST /reports/recommended-reorder/apply` (permiso `gestionar_insumos`).
+  - La auditoría compara el saldo actual contra el último movimiento del kardex y contra la suma del kardex.
 - **Reportes (hecho 2026-12-03, `reports.service.ts`, permiso `almacen.kardex`):**
   - stock valorizado a una fecha;
   - teórico vs real (ventas + bajas + diferencia de inventario);

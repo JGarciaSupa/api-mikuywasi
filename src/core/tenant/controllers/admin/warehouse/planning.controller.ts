@@ -4,6 +4,7 @@ import * as reorder from '../../../services/admin/warehouse/reorder.service';
 import * as production from '../../../services/admin/warehouse/productions.service';
 import * as periods from '../../../services/admin/warehouse/periods.service';
 import * as reports from '../../../services/admin/warehouse/reports.service';
+import * as erp from '../../../services/admin/warehouse/reports-erp.service';
 import * as orders from '../../../services/admin/warehouse/purchase-orders.service';
 import * as batchesSvc from '../../../services/admin/warehouse/batches.service';
 import { getAuditActor, jsonError } from '@/utils/helpers';
@@ -251,3 +252,29 @@ export const createSuggestedPurchaseOrder = handle('Error al crear la orden suge
 const writeOffSchema = z.object({ branchId: z.number().int().positive(), areaId: z.number().int().positive() });
 export const writeOffExpired = handle('Error al dar de baja los vencidos', async (c) =>
   batchesSvc.writeOffExpiredBatches(await body(c, writeOffSchema), getAuditActor(c)), 201, 'Vencidos dados de baja');
+
+// ── Reportes estilo ERPNext ──────────────────────────────────────────────────
+const optNumList = (v: string | undefined) => (v ? v.split(',').map((x) => parseInt(x, 10)).filter((n) => Number.isFinite(n) && n > 0) : undefined);
+
+export const reportStockBalance = report('balance de stock', (c) => erp.stockBalance(reportFilters(c, true)));
+export const reportStockAgeing = report('antigüedad', (c) => erp.stockAgeing({ ...reportFilters(c, false), ranges: optNumList(c.req.query('ranges')) }));
+export const reportStockAnalytics = report('evolución', (c) => erp.stockAnalytics({
+  ...reportFilters(c, true),
+  period: c.req.query('period') === 'week' ? 'week' : 'month',
+  measure: c.req.query('measure') === 'value' ? 'value' : 'qty',
+}));
+const reorderParams = (c: Context) => ({
+  ...reportFilters(c, false),
+  days: optInt(c.req.query('lookbackDays')),
+  leadDays: c.req.query('leadDays') != null ? Number(c.req.query('leadDays')) : undefined,
+  safetyDays: c.req.query('safetyDays') != null ? Number(c.req.query('safetyDays')) : undefined,
+});
+export const reportRecommendedReorder = report('mínimo recomendado', (c) => erp.recommendedReorder(reorderParams(c)));
+export const applyRecommendedReorder = handle('Error al aplicar los mínimos recomendados', async (c) => {
+  const b = await body(c, z.object({ itemIds: z.array(z.number().int().positive()).optional() }));
+  return erp.applyRecommendedReorder({ ...reorderParams(c), itemIds: b.itemIds });
+}, 200, 'Mínimos actualizados');
+export const reportPurchases = report('compras', (c) => erp.purchaseAnalytics({ ...reportFilters(c, true), groupBy: c.req.query('groupBy') === 'item' ? 'item' : 'supplier' }));
+export const reportPending = report('pendientes', (c) => erp.pendingDocuments(reportFilters(c, false)));
+export const reportBalanceAudit = report('auditoría de saldos', (c) => erp.balanceAudit(reportFilters(c, false)));
+export const reportSummary = report('resumen', (c) => erp.warehouseSummary(reportFilters(c, false)));
