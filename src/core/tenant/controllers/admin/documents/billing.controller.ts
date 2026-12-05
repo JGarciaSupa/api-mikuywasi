@@ -204,6 +204,36 @@ export const previewDocumentController = async (c: Context) => {
   }
 };
 
+export const preflightDocumentController = async (c: Context) => {
+  try {
+    const body = await c.req.json();
+    const payload = c.get('jwtPayload') as { userId?: number } | undefined;
+    if (body.paymentPending === true && !(await hasPermissionLive(c, PENDING_PAYMENT_PERMISSION))) {
+      return c.json({ success: false, message: 'No tienes permiso para registrar ventas con pago pendiente' }, 403);
+    }
+    const result = await billingService.preflightDocument({
+      ...body,
+      splitId: body.splitId ?? null,
+      userId: payload?.userId,
+    });
+    return c.json({ success: true, data: result });
+  } catch (error: any) {
+    const status =
+      error.status === 422 ? 422 :
+        error.message?.includes('no encontrado') || error.message?.includes('no encontrada') ? 404 :
+          error.message?.includes('ya tiene un documento') ? 409 :
+            error.message?.includes('requiere') || error.message?.includes('turno de caja')
+              || error.message?.includes('serie configurada') || error.message?.includes('Serie no encontrada')
+              || error.message?.includes('Tipo de documento') || error.message?.includes('formato inválido')
+              || error.message?.includes('debe tener') || error.message?.includes('debe empezar con')
+              || error.message?.includes('pago pendiente')
+              || error.message?.includes('productos válidos') || error.message?.includes('cortesía')
+              || error.message?.includes('Facturación electrónica no configurada')
+              || error.message?.includes('cancelado') || error.message?.includes('es de tipo') ? 422 :
+              500;
+    return c.json({ success: false, message: safeMessage(error, 'Error al validar comprobante previo al cobro') }, status as any);
+  }
+};
 
 export const createDocumentController = async (c: Context) => {
   try {
@@ -227,7 +257,7 @@ export const createDocumentController = async (c: Context) => {
             || error.message?.includes('turno de caja') || error.message?.includes('serie configurada')
             || error.message?.includes('Tipo de documento') || error.message?.includes('formato inválido')
             || error.message?.includes('debe tener') || error.message?.includes('debe empezar con')
-            || error.message?.includes('pago pendiente') ? 422 :
+            || error.message?.includes('pago pendiente') || error.message?.includes('cuentas divididas') ? 422 :
             500;
     return c.json({ success: false, message: safeMessage(error, 'Error al crear documento') }, status as any);
   }

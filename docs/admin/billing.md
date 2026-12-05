@@ -191,3 +191,11 @@ Los importes van como número con dos decimales. En una nota de crédito, `refDa
 - Al emitir (`POST /billing/documents`), se valida la serie electrónica **antes de consumir correlativo** (responde `422` si la caja conserva una serie heredada inválida).
 - Reenvío y corrección: `POST /billing/documents/:id/retry` exige `facturacion.emitir` y `PUT /billing/documents/:id/correct` exige `facturacion.anular` + validación Zod + registro en `audit_log`; ambos rechazan (`422`) documentos con serie electrónica inválida o con rechazo definitivo de SUNAT (`[CDR_RECHAZO]` / códigos `2000–3999`), ya que SUNAT exige anular y emitir un número nuevo.
 
+## Validación pre-cobro (`POST /billing/preflight`) y cuentas divididas (2026-12-05)
+
+- `POST /billing/preflight` (requiere `facturacion.emitir`, body validado con Zod: `orderId`, `splitId?`, `documentType`, `buyerDocType?`, `buyerDocNumber?`, `buyerName?`, `paymentPending?`, `paymentPendingCustomerId?`): ejecuta las mismas validaciones de negocio que `POST /billing/documents` **sin exigir `paymentStatus = 'paid'` ni consumir correlativo**. Verifica:
+  - Pedido existente y no cancelado, sin mezcla entre cobro completo y `order_splits`.
+  - Ausencia de documento activo duplicado e ítems (o monto de cuenta) facturables.
+  - Datos de comprador y reglas de pago pendiente (si `paymentPending = true`, requiere `facturacion.pago_pendiente`).
+  - Turno de caja abierto, serie activa asignada, formato de serie electrónica SUNAT (`validateElectronicSeries`) y configuración local del emisor/Facturador (`resolveFacturadorConfig`) cuando `isActiveFacturacion = true`.
+  - Si alguna regla falla responde `422`/`409`/`404`, permitiendo al POS frenar antes de marcar el pedido o cuenta como pagado.
