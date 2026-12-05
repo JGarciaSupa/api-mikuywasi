@@ -234,6 +234,15 @@ export const getOrders = async (filters: GetOrdersFilters) => {
 
   const data = rawData.map(row => {
     const docs = docsMap.get(row.order.id) ?? [];
+    const activeSaleDocs = docs.filter(
+      (d) => d.status === 'issued' && d.documentType !== 'nota_de_credito' && d.documentType !== 'cortesia',
+    );
+    const hasCourtesyDoc = docs.some((d) => d.status === 'issued' && d.documentType === 'cortesia');
+    const orderBillableTotal = roundMoney(toNum(row.order.subtotal) + toNum(row.order.deliveryFee));
+    const billedTotal = roundMoney(activeSaleDocs.reduce((sum, d) => sum + toNum(d.total), 0));
+    const isPaidWithBillableTotal = row.order.paymentStatus === 'paid' && orderBillableTotal > 0 && !hasCourtesyDoc;
+    const hasMissingReceipt = isPaidWithBillableTotal && (activeSaleDocs.length === 0 || billedTotal + 0.05 < orderBillableTotal);
+
     return {
       ...row.order,
       customer: row.customer?.id ? row.customer : null,
@@ -243,6 +252,8 @@ export const getOrders = async (filters: GetOrdersFilters) => {
       sessionCode: row.session?.code ?? null,
       createdByUserName: row.user?.name ?? row.session?.openedBy ?? "—",
       billingDocuments: docs,
+      hasMissingReceipt,
+      billedTotal,
     };
   });
 
@@ -362,33 +373,93 @@ export const getOrderById = async (id: string) => {
 
   const docsByOrderId = await db.select({
     id: billingDocuments.id,
+    splitId: billingDocuments.splitId,
     documentType: billingDocuments.documentType,
     documentNumber: billingDocuments.documentNumber,
     series: billingDocuments.series,
     sequential: billingDocuments.sequential,
     status: billingDocuments.status,
+    sunatStatus: billingDocuments.sunatStatus,
+    sunatMessage: billingDocuments.sunatMessage,
+    voidedBy: billingDocuments.voidedBy,
+    voidedAt: billingDocuments.voidedAt,
+    voidedReason: billingDocuments.voidedReason,
     total: billingDocuments.total,
   }).from(billingDocuments).where(eq(billingDocuments.orderId, id));
 
   const docsByItemLines = itemIds.length ? await db.select({
     id: billingDocuments.id,
+    splitId: billingDocuments.splitId,
     documentType: billingDocuments.documentType,
     documentNumber: billingDocuments.documentNumber,
     series: billingDocuments.series,
     sequential: billingDocuments.sequential,
     status: billingDocuments.status,
+    sunatStatus: billingDocuments.sunatStatus,
+    sunatMessage: billingDocuments.sunatMessage,
+    voidedBy: billingDocuments.voidedBy,
+    voidedAt: billingDocuments.voidedAt,
+    voidedReason: billingDocuments.voidedReason,
     total: billingDocuments.total,
   }).from(orderItems)
     .innerJoin(billingDocumentLines, eq(orderItems.id, billingDocumentLines.orderItemId))
     .innerJoin(billingDocuments, eq(billingDocumentLines.documentId, billingDocuments.id))
     .where(inArray(orderItems.id, itemIds)) : [];
 
-  const docsList: Array<any> = [];
+  const docsList: Array<typeof docsByOrderId[number]> = [];
   for (const doc of [...docsByOrderId, ...docsByItemLines]) {
     if (!docsList.some(d => d.id === doc.id)) {
       docsList.push(doc);
     }
   }
+
+  const splitsRows = await db
+    .select()
+    .from(orderSplits)
+    .where(eq(orderSplits.orderId, id))
+    .orderBy(asc(orderSplits.id));
+
+  const splitsEnriched = splitsRows.map((split) => {
+    const activeDoc = docsList.find(
+      (d) =>
+        d.splitId === split.id &&
+        d.status !== 'voided' &&
+        d.documentType !== 'nota_de_credito' &&
+        d.documentType !== 'cortesia',
+    );
+    const itemsCount = items.filter((it) => it.splitId === split.id).length;
+    return {
+      ...split,
+      itemsCount,
+      activeDocumentId: activeDoc?.id ?? null,
+      activeDocumentNumber: activeDoc?.documentNumber ?? null,
+      activeDocumentType: activeDoc?.documentType ?? null,
+      activeDocumentSunatStatus: activeDoc?.sunatStatus ?? null,
+      activeDocumentTotal: activeDoc ? toNum(activeDoc.total) : null,
+    };
+  });
+
+  const activeSaleDocs = docsList.filter(
+    (d) => d.status === 'issued' && d.documentType !== 'nota_de_credito' && d.documentType !== 'cortesia',
+  );
+  const allItemsCourtesy = items.length > 0 && items.every((i) => i.isCourtesy);
+  const orderTotal = roundMoney(toNum(order.subtotal) + toNum(order.deliveryFee));
+  const billedTotal = roundMoney(activeSaleDocs.reduce((sum, d) => sum + toNum(d.total), 0));
+  const paidSplitsWithoutDoc = splitsEnriched.filter(
+    (s) => s.paymentStatus === 'paid' && s.activeDocumentId == null && toNum(s.total) > 0,
+  );
+  const paidTotal = splitsEnriched.length > 0
+    ? roundMoney(splitsEnriched.filter((s) => s.paymentStatus === 'paid').reduce((sum, s) => sum + toNum(s.total), 0))
+    : (order.paymentStatus === 'paid' ? orderTotal : 0);
+  const unbilledPaidAmount = splitsEnriched.length > 0
+    ? roundMoney(paidSplitsWithoutDoc.reduce((sum, s) => sum + toNum(s.total), 0))
+    : (order.paymentStatus === 'paid' && !allItemsCourtesy && orderTotal > 0
+        ? (activeSaleDocs.length === 0 ? orderTotal : Math.max(0, roundMoney(orderTotal - billedTotal)))
+        : 0);
+  const hasMissingReceipt = !allItemsCourtesy && orderTotal > 0 && (
+    paidSplitsWithoutDoc.length > 0 ||
+    (order.paymentStatus === 'paid' && (activeSaleDocs.length === 0 || billedTotal + 0.05 < orderTotal))
+  );
 
   // Ítems anulados (soft-delete): se leen del log orders_items_deleted junto al
   // order_item (que sigue existiendo con deleted_at) para mostrar el detalle de
@@ -426,6 +497,15 @@ export const getOrderById = async (id: string) => {
     })),
     annulledItems: annulledRows,
     billingDocuments: docsList,
+    splits: splitsEnriched,
+    billingSummary: {
+      orderTotal,
+      paidTotal,
+      billedTotal,
+      unbilledPaidAmount,
+      hasMissingReceipt,
+      paidSplitsWithoutDocCount: paidSplitsWithoutDoc.length,
+    },
     comandaReprints,
   };
 };
