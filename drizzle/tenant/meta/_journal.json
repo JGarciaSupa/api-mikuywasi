@@ -820,6 +820,13 @@
       "when": 1796440000000,
       "tag": "0116_comanda_reprint_logs",
       "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1796509688446,
+      "tag": "0117_item_and_split_discounts",
+      "breakpoints": true
     }
   ]
 }

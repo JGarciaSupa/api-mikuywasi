@@ -79,8 +79,8 @@ export async function createVoidRequest(
     summary = { orderNumber: order.trackingCode ?? order.id, tableName: order.tableName, amount: order.total };
 
     let orderItemId: number | null = null;
-    // Cortesía de un producto: el producto es opcional (sin él, es la cortesía del pedido completo)
-    if (input.type === 'item' || (input.type === 'courtesy' && input.orderItemId)) {
+    // Cortesía o descuento de un producto: el producto es opcional (sin él, es sobre el pedido completo)
+    if (input.type === 'item' || ((input.type === 'courtesy' || input.type === 'discount') && input.orderItemId)) {
       if (!input.orderItemId) throw new VoidAuthorizationError('Producto (orderItemId) es requerido');
       const [oi] = await db
         .select({ id: orderItems.id, orderId: orderItems.orderId, productName: orderItems.productName, quantity: orderItems.quantity, unitPrice: orderItems.unitPrice, deletedAt: orderItems.deletedAt })
@@ -202,7 +202,7 @@ export async function approveVoidRequest(requestToken: string, password: string,
   const action = req.type === 'courtesy'
     ? `Cortesía remota ${s.productName ? `de ${s.productName} ` : ''}del pedido ${s.orderNumber ?? req.orderId}`
     : req.type === 'discount'
-      ? `Descuento remoto del pedido ${s.orderNumber ?? req.orderId}`
+      ? `Descuento remoto ${s.productName ? `de ${s.productName} ` : ''}del pedido ${s.orderNumber ?? req.orderId}`
       : req.type === 'comanda_reprint'
         ? `Reimpresión remota de comanda del pedido ${s.orderNumber ?? req.orderId}`
         : `Anulación remota ${what}`;
@@ -231,7 +231,7 @@ async function consumeVoidCode(target: VoidTarget, code: string, requesterId: nu
   const clean = code.replace(/\D/g, '');
   const targetCond = target.type === 'document'
     ? eq(voidAuthorizations.documentId, target.documentId ?? -1)
-    : target.type === 'item' || (target.type === 'courtesy' && target.orderItemId)
+    : target.type === 'item' || ((target.type === 'courtesy' || target.type === 'discount') && target.orderItemId)
       ? and(eq(voidAuthorizations.orderId, target.orderId ?? ''), eq(voidAuthorizations.orderItemId, target.orderItemId ?? -1))
       : target.type === 'courtesy' || target.type === 'discount'
         ? and(eq(voidAuthorizations.orderId, target.orderId ?? ''), isNull(voidAuthorizations.orderItemId))

@@ -570,14 +570,18 @@ export const orders = pgTable('orders', {
 	deletedById: integer('deleted_by_id').references(() => users.id), // ejecutó la anulación
 	authorizedById: integer('authorized_by_id').references(() => users.id), // autorizó por contraseña
 
-	// Descuento a nivel pedido (motivo del catálogo reasons type='discount'). El importe se
-	// reparte entre las líneas (order_items.discount_amount) y subtotal/total ya lo restan.
+	// Descuento del pedido (motivo del catálogo reasons type='discount'). Máximo 1 descuento
+	// activo por pedido sin dividir (global o sobre 1+ productos seleccionados); en pedidos con
+	// cuentas divididas by_item, cada cuenta lleva su propio descuento en order_splits y aquí
+	// discount_amount refleja la suma total descontada del pedido.
 	discountAmount: decimal('discount_amount', { precision: 12, scale: 2 }).default('0.00').notNull(),
+	discountScope: varchar('discount_scope', { length: 10 }), // 'global' | 'item' | null
 	discountReasonId: integer('discount_reason_id'), // FK lógica a reasons
 	discountMotivo: varchar('discount_motivo', { length: 200 }),
 	discountMode: varchar('discount_mode', { length: 20 }), // percentage | amount | manual
 	discountValue: decimal('discount_value', { precision: 12, scale: 2 }), // % o importe del motivo
 	discountById: integer('discount_by_id').references(() => users.id),
+	discountAuthorizedById: integer('discount_authorized_by_id').references(() => users.id),
 	discountAt: timestamp('discount_at', { withTimezone: true }),
 
 	// Cortesía de pedido completo (motivo del catálogo reasons type='courtesy'): el pedido se
@@ -621,6 +625,16 @@ export const orderSplits = pgTable('order_splits', {
 	retentionAmount: decimal('retention_amount', { precision: 10, scale: 2 }).default('0.00').notNull(),
 	tipAmount: decimal('tip_amount', { precision: 10, scale: 2 }).default('0.00').notNull(),
 	total: decimal('total', { precision: 10, scale: 2 }).notNull().default('0.00'),
+	// Único descuento activo de esta cuenta dividida (by_item): global sobre la cuenta o por producto(s).
+	discountAmount: decimal('discount_amount', { precision: 12, scale: 2 }).default('0.00').notNull(),
+	discountScope: varchar('discount_scope', { length: 10 }), // 'global' | 'item' | null
+	discountReasonId: integer('discount_reason_id'), // FK lógica a reasons
+	discountMotivo: varchar('discount_motivo', { length: 200 }),
+	discountMode: varchar('discount_mode', { length: 20 }), // percentage | amount | manual
+	discountValue: decimal('discount_value', { precision: 12, scale: 2 }),
+	discountById: integer('discount_by_id').references(() => users.id),
+	discountAuthorizedById: integer('discount_authorized_by_id').references(() => users.id),
+	discountAt: timestamp('discount_at', { withTimezone: true }),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
@@ -655,8 +669,10 @@ export const orderItems = pgTable('order_items', {
 		isActive: boolean;
 		amount?: number;
 	}[]>(),
-	// Parte del descuento del pedido prorrateada a esta línea (total_price ya la resta).
+	// Descuento aplicado a esta línea (total_price ya lo resta). discount_scope distingue si
+	// viene de selección por producto ('item') o de prorrateo global del pedido/cuenta ('global').
 	discountAmount: decimal('discount_amount', { precision: 12, scale: 2 }).default('0.00').notNull(),
+	discountScope: varchar('discount_scope', { length: 10 }), // 'global' | 'item' | null
 	// ─── Despacho a cocina e impresión física ────────────────────────────────
 	sentToKitchen: boolean('sent_to_kitchen').default(false).notNull(),
 	printedAt: timestamp('printed_at', { withTimezone: true }),
