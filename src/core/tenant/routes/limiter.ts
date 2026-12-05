@@ -20,3 +20,14 @@ export const clientLimiter = rateLimiter({
     message: 'Demasiadas peticiones, intente de nuevo en 1 minuto'
   }
 });
+
+// Rate limit estricto para el portal público de consulta de comprobantes electrónicos
+export const publicConsultaLimiter = rateLimiter({
+  windowMs: 60 * 1000,
+  limit: 15,
+  keyGenerator: (c) => `${getClientIp(c)}:${c.req.header('X-Tenant-Slug') ?? c.req.header('x-tenant-slug') ?? ''}`,
+  message: {
+    success: false,
+    message: 'Demasiadas consultas seguidas. Intenta nuevamente en 1 minuto.'
+  }
+});

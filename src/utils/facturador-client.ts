@@ -300,6 +300,52 @@ export async function obtenerPdfBuffer(comprobanteId: number): Promise<Buffer> {
   return Buffer.from(await res.arrayBuffer());
 }
 
+export interface FacturadorFileBuffer {
+  buffer: Buffer;
+  contentType: string;
+}
+
+async function fetchFacturadorFile(path: string, label: string): Promise<FacturadorFileBuffer> {
+  const url = `${BASE_URL}${path}`;
+  log.req('GET', path);
+
+  let res: Response;
+  try {
+    res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch (err: any) {
+    log.err('GET', path, 'NETWORK', err?.message ?? String(err));
+    const netErr = new Error(`Servicio de facturación no disponible (${label})`);
+    (netErr as any).status = 503;
+    throw netErr;
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    log.err('GET', path, res.status, errText);
+    const httpErr = new Error(
+      res.status === 404
+        ? `${label} no disponible para este comprobante`
+        : `No se pudo obtener el ${label} del comprobante`,
+    );
+    (httpErr as any).status = res.status === 404 ? 404 : 502;
+    throw httpErr;
+  }
+
+  log.ok('GET', path, res.status);
+  return {
+    buffer: Buffer.from(await res.arrayBuffer()),
+    contentType: res.headers.get('content-type') ?? 'application/octet-stream',
+  };
+}
+
+export async function obtenerXmlBuffer(comprobanteId: number): Promise<FacturadorFileBuffer> {
+  return fetchFacturadorFile(`/api/v1/comprobantes/${comprobanteId}/xml`, 'XML');
+}
+
+export async function obtenerCdrBuffer(comprobanteId: number): Promise<FacturadorFileBuffer> {
+  return fetchFacturadorFile(`/api/v1/comprobantes/${comprobanteId}/cdr`, 'CDR');
+}
+
 // ── Voided (Comunicación de Baja RA) ──────────────────────────────────────────
 
 export interface VoidedDocumento {
