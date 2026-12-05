@@ -182,9 +182,12 @@ Fechas en `America/Lima`, formato `YYYY-MM-DD`. `paymentDate` es la fecha de cob
 
 Los importes van como número con dos decimales. En una nota de crédito, `refDate`, `refType`, `refSeries` y `refNumber` apuntan al comprobante referenciado. El permiso no se asigna a ningún rol base: gerencia lo marca en Roles y permisos.
 
-## Series por caja: regla SUNAT (2026-12-02)
+## Series por caja: regla SUNAT (2026-12-02 · endurecida 2026-12-05)
 
 `POST /billing/series/registers/:registerId/document` (crear o editar la serie de una caja) valida, cuando `isActiveFacturacion` es `true`:
-- Boleta (`03`): `^B[A-Z0-9]{3}$` (ej. B001). Factura (`01`): `^F[A-Z0-9]{3}$` (ej. F001).
-- Las series con `E` (E001, EB01) son del portal SOL de SUNAT y las numéricas (0001) de comprobantes en papel/contingencia: SUNAT las rechaza en emisión electrónica. Solo se aceptan si la serie no se envía a SUNAT.
-- Al editar, la regla se exige solo si cambia la serie o se activa el envío; una serie antigua puede seguir editándose en lo demás.
+- Boleta (`03`): `^B[A-Z0-9]{3}$` (ej. B001). Factura (`01`): `^F[A-Z0-9]{3}$` (ej. F001). Nota de Crédito (`07`): `^[FB][A-Z0-9]{3}$` (ej. FC01, BC01).
+- Las series con `E` (E001, EB01) son del portal SOL de SUNAT y las numéricas (0001, 0010) de comprobantes en papel/contingencia: SUNAT las rechaza en emisión electrónica. Solo se aceptan si la serie no se envía a SUNAT.
+- Al editar con `isActiveFacturacion = true` se exige siempre el formato electrónico SUNAT. Si se cambia el código de serie (p. ej. de `0010` a `B010`), `initialCorrelative` se aplica validando contra los documentos emitidos bajo el nuevo código de serie destino.
+- Al emitir (`POST /billing/documents`), se valida la serie electrónica **antes de consumir correlativo** (responde `422` si la caja conserva una serie heredada inválida).
+- Reenvío y corrección: `POST /billing/documents/:id/retry` exige `facturacion.emitir` y `PUT /billing/documents/:id/correct` exige `facturacion.anular` + validación Zod + registro en `audit_log`; ambos rechazan (`422`) documentos con serie electrónica inválida o con rechazo definitivo de SUNAT (`[CDR_RECHAZO]` / códigos `2000–3999`), ya que SUNAT exige anular y emitir un número nuevo.
+

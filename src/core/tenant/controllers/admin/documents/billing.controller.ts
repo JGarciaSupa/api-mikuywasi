@@ -204,6 +204,7 @@ export const previewDocumentController = async (c: Context) => {
   }
 };
 
+
 export const createDocumentController = async (c: Context) => {
   try {
     const body = await c.req.json();
@@ -225,7 +226,7 @@ export const createDocumentController = async (c: Context) => {
           error.message?.includes('requiere') || error.message?.includes('pagada') || error.message?.includes('pagado')
             || error.message?.includes('turno de caja') || error.message?.includes('serie configurada')
             || error.message?.includes('Tipo de documento') || error.message?.includes('formato inválido')
-            || error.message?.includes('debe tener')
+            || error.message?.includes('debe tener') || error.message?.includes('debe empezar con')
             || error.message?.includes('pago pendiente') ? 422 :
             500;
     return c.json({ success: false, message: safeMessage(error, 'Error al crear documento') }, status as any);
@@ -295,7 +296,9 @@ export const retryDocumentController = async (c: Context) => {
   } catch (error: any) {
     const status =
       error.message?.includes('no encontrado') ? 404 :
-        error.message?.includes('anulado') || error.message?.includes('aceptado') || error.message?.includes('notas de venta') ? 422 :
+        error.message?.includes('anulado') || error.message?.includes('aceptado')
+          || error.message?.includes('notas de venta') || error.message?.includes('deshabilitada')
+          || error.message?.includes('serie') || error.message?.includes('rechazó definitivamente') ? 422 :
           500;
     return c.json({ success: false, message: safeMessage(error, 'Error al reintentar envío') }, status as any);
   }
@@ -323,13 +326,19 @@ export const convertCertificateController = async (c: Context) => {
 export const correctAndRetryController = async (c: Context) => {
   try {
     const id = Number(c.req.param('id'));
-    const buyer = await c.req.json();
-    const result = await billingService.correctAndRetryDocument(id, buyer);
+    const buyer = c.req.valid('json' as never) as billingService.BuyerCorrection;
+    const actor = getAuditActor(c);
+    const result = await billingService.correctAndRetryDocument(id, buyer, actor);
+    c.set('auditLogged', true);
     return c.json({ success: true, data: result });
   } catch (error: any) {
     const status =
       error.message?.includes('no encontrado') ? 404 :
-        error.message?.includes('aceptado') || error.message?.includes('anulado') || error.message?.includes('notas') ? 422 :
+        error.message?.includes('aceptado') || error.message?.includes('anulado')
+          || error.message?.includes('notas') || error.message?.includes('deshabilitada')
+          || error.message?.includes('serie') || error.message?.includes('rechazó definitivamente')
+          || error.message?.includes('no está permitido') || error.message?.includes('inválido')
+          || error.message?.includes('debe tener') ? 422 :
           error.message?.includes('requiere') ? 400 :
             500;
     return c.json({ success: false, message: safeMessage(error, 'Error al corregir el documento') }, status as any);
