@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
-import { authMiddleware } from '../../../../middleware/auth.middleware';
+import { authMiddleware, requirePermission } from '../../../../middleware/auth.middleware';
 import { auditForeignOrder, orderIdFromJsonBody } from '../../../../middleware/foreign-order-audit.middleware';
+import { validateCorrectBillingDocument } from '../../../../validations/admin/documents/billing-correct.validation';
 import {
   listSeriesController,
   createSeriesController,
@@ -67,14 +68,14 @@ routes.get('/documents', listDocumentsController);
 routes.get('/documents/:id', getDocumentController);
 routes.get('/documents/:id/related', getRelatedDocumentsController);
 routes.get('/documents/:id/receipt', getDocumentReceiptController);
-routes.put('/documents/:id/correct', correctAndRetryController);
+routes.put('/documents/:id/correct', requirePermission('facturacion', 'facturacion.anular'), validateCorrectBillingDocument, correctAndRetryController);
 routes.get('/documents/:id/pdf', getDocumentPdfController);
 routes.get('/preview/:orderId', previewDocumentController);
 routes.post('/documents', auditForeignOrder('Emisión de comprobante', orderIdFromJsonBody), createDocumentController);
 routes.post('/documents/:id/void-status', checkVoidStatusController);
 routes.post('/documents/:id/void-retry', retryVoidSunatController);
 routes.post('/documents/:id/void', voidDocumentController);
-routes.post('/documents/:id/retry', retryDocumentController);
+routes.post('/documents/:id/retry', requirePermission('facturacion', 'facturacion.emitir'), retryDocumentController);
 routes.patch('/documents/:id/collected', markDocumentCollectedController);
 routes.get('/documents/:id/diagnose', diagnoseDocumentController);
 routes.post('/documents/:id/credit-note', createNotaCreditoDirectaController);

@@ -29,7 +29,14 @@ import { syncOrderPaymentStatus } from './order-splits.service';
 import { writeAuditLog } from '../warehouse/shared/audit.service';
 import type { AuditActor } from '../warehouse/types';
 import { resolveForRegister } from '../config-local/activation.service';
-import { resolveSeriesForRegister, listAvailableDocumentTypesForRegister, type DocumentType as SeriesDocumentType, documentTypeFromReceiptCode } from './billing-series.service';
+import {
+  resolveSeriesForRegister,
+  listAvailableDocumentTypesForRegister,
+  type DocumentType as SeriesDocumentType,
+  documentTypeFromReceiptCode,
+  isValidElectronicSeries,
+  validateElectronicSeries,
+} from './billing-series.service';
 import { createCourtesyDocument, revertOrderCourtesy, revertSplitCourtesy, issuedCourtesyDocumentIds } from './courtesy.service';
 import { type TaxConfig, type TaxSnapshotEntry, DEFAULT_BRANCH_TAXES, aggregateTaxBreakdown, isFixedTax, isServiceChargeTax, resolveLineTaxes, resolveTipoAfectacion } from '../../shared/taxes.service';
 import { buildSunatCargos, buildSunatDetalle, buildSunatTotales } from './sunat-payload';
@@ -836,6 +843,12 @@ export async function createDocument(input: CreateDocumentInput) {
       );
     }
 
+    // Guarda previa antes de consumir correlativo: si la caja conserva una serie física/SOL
+    // (ej. 0010, E001) con envío SUNAT activo, frenar antes de quemar correlativo.
+    if (series.isActiveFacturacion && (input.documentType === 'factura' || input.documentType === 'boleta')) {
+      validateElectronicSeries(input.documentType, series.series);
+    }
+
     const sequential = series.lastSequential + 1;
     const documentNumber = `${series.series}-${padSequential(sequential)}`;
 
@@ -1255,14 +1268,53 @@ export async function getDocumentById(id: number) {
 
 // ── Retry SUNAT emission ───────────────────────────────────────────────────────
 
+/**
+ * Determina si un documento recibió un rechazo definitivo de SUNAT (códigos 2000–3999 o
+ * etiqueta [CDR_RECHAZO]): por normativa SUNAT ese número no puede reenviarse, debe anularse
+ * y emitirse un comprobante nuevo.
+ */
+export function isDefinitiveSunatRejection(doc: {
+  sunatCode?: string | null;
+  sunatMessage?: string | null;
+}): boolean {
+  const code = doc.sunatCode?.trim() ?? '';
+  if (/^\d+$/.test(code)) {
+    const num = Number(code);
+    if (num >= 2000 && num <= 3999) return true;
+  }
+  return Boolean(doc.sunatMessage?.includes('[CDR_RECHAZO]'));
+}
+
+function assertSunatRetryable(doc: {
+  documentType: string;
+  series: string;
+  sunatCode?: string | null;
+  sunatMessage?: string | null;
+}): void {
+  if (!isValidElectronicSeries(doc.documentType, doc.series)) {
+    const example = doc.documentType === 'factura' ? 'F001' : doc.documentType === 'boleta' ? 'B001' : 'FC01/BC01';
+    throw new Error(
+      `Este comprobante se emitió con la serie '${doc.series}', que no es una serie electrónica SUNAT válida (ej. ${example}). `
+      + 'No se puede reenviar: corrige la serie de la caja en Cajas → Documentos, anula este comprobante y emite uno nuevo.',
+    );
+  }
+  if (isDefinitiveSunatRejection(doc)) {
+    const codeLabel = doc.sunatCode ? ` (código ${doc.sunatCode})` : '';
+    throw new Error(
+      `SUNAT rechazó definitivamente este comprobante${codeLabel}. `
+      + 'Por normativa SUNAT no puede reenviarse con el mismo número: anula este comprobante y emite uno nuevo.',
+    );
+  }
+}
+
 export async function retryDocument(id: number) {
   const db = getTenantDb();
 
   const [doc] = await db.select().from(billingDocuments).where(eq(billingDocuments.id, id));
   if (!doc) throw new Error('Documento no encontrado');
   if (doc.status === 'voided') throw new Error('No se puede reintentar un documento anulado');
-  if (doc.documentType === 'nota_de_venta') {
-    throw new Error('Las notas de venta no se envían a SUNAT');
+  if (doc.documentType === 'nota_de_venta' || doc.documentType === 'cortesia') {
+    throw new Error('Las notas de venta y cortesías no se envían a SUNAT');
   }
   if (doc.sunatStatus === 'ACEPTADO') {
     throw new Error('El documento ya fue aceptado por SUNAT');
@@ -1275,6 +1327,8 @@ export async function retryDocument(id: number) {
   if (series && !series.isActiveFacturacion) {
     throw new Error('La facturación electrónica está deshabilitada para este tipo de documento en la caja');
   }
+
+  assertSunatRetryable(doc);
 
   const lines = await db
     .select()
@@ -1337,13 +1391,15 @@ export interface BuyerCorrection {
   notes?: string | null;
 }
 
-export async function correctAndRetryDocument(id: number, buyer: BuyerCorrection) {
+export async function correctAndRetryDocument(id: number, buyer: BuyerCorrection, actor?: AuditActor) {
   const db = getTenantDb();
 
   const [doc] = await db.select().from(billingDocuments).where(eq(billingDocuments.id, id));
   if (!doc) throw new Error('Documento no encontrado');
   if (doc.status === 'voided') throw new Error('No se puede corregir un documento anulado');
-  if (doc.documentType === 'nota_de_venta') throw new Error('Las notas de venta no se envían a SUNAT');
+  if (doc.documentType === 'nota_de_venta' || doc.documentType === 'cortesia') {
+    throw new Error('Las notas de venta y cortesías no se envían a SUNAT');
+  }
   if (doc.sunatStatus === 'ACEPTADO') throw new Error('El documento ya fue aceptado por SUNAT');
 
   const [series] = await db
@@ -1354,23 +1410,43 @@ export async function correctAndRetryDocument(id: number, buyer: BuyerCorrection
     throw new Error('La facturación electrónica está deshabilitada para este tipo de documento en la caja');
   }
 
+  assertSunatRetryable(doc);
+
+  const nextBuyerDocType = buyer.buyerDocType !== undefined ? buyer.buyerDocType : doc.buyerDocType;
+  const nextBuyerDocNumber = buyer.buyerDocNumber !== undefined ? buyer.buyerDocNumber : doc.buyerDocNumber;
+  const nextBuyerName = buyer.buyerName !== undefined ? buyer.buyerName : doc.buyerName;
+
+  if (doc.documentType === 'factura' && !nextBuyerName?.trim()) {
+    throw new Error('La factura requiere razón social del comprador');
+  }
+  if (doc.documentType === 'boleta' && nextBuyerDocType === 'RUC') {
+    throw new Error('El RUC no está permitido para boletas de venta');
+  }
+
   await validateBuyerDocument(
     doc.branchId,
     doc.documentType as 'factura' | 'boleta' | 'nota_de_venta',
-    (buyer.buyerDocType ?? doc.buyerDocType) ?? undefined,
-    (buyer.buyerDocNumber ?? doc.buyerDocNumber) ?? undefined,
+    nextBuyerDocType ?? undefined,
+    nextBuyerDocNumber ?? undefined,
   );
 
-  // Actualizar los campos del comprador en la BD
+  const beforeData = {
+    buyerDocType: doc.buyerDocType,
+    buyerDocNumber: doc.buyerDocNumber,
+    buyerName: doc.buyerName,
+    buyerAddress: doc.buyerAddress,
+    buyerEmail: doc.buyerEmail,
+  };
+
+  // Actualizar solo campos del comprador permitidos (no notas internas)
   await db
     .update(billingDocuments)
     .set({
-      buyerDocType: buyer.buyerDocType !== undefined ? buyer.buyerDocType : doc.buyerDocType,
-      buyerDocNumber: buyer.buyerDocNumber !== undefined ? buyer.buyerDocNumber : doc.buyerDocNumber,
-      buyerName: buyer.buyerName !== undefined ? buyer.buyerName : doc.buyerName,
+      buyerDocType: nextBuyerDocType,
+      buyerDocNumber: nextBuyerDocNumber,
+      buyerName: nextBuyerName,
       buyerAddress: buyer.buyerAddress !== undefined ? buyer.buyerAddress : doc.buyerAddress,
       buyerEmail: buyer.buyerEmail !== undefined ? buyer.buyerEmail : doc.buyerEmail,
-      notes: buyer.notes !== undefined ? buyer.notes : doc.notes,
       updatedAt: new Date(),
     })
     .where(eq(billingDocuments.id, id));
@@ -1418,6 +1494,27 @@ export async function correctAndRetryDocument(id: number, buyer: BuyerCorrection
   await emitirYActualizarDoc(db, corrected, emitLines, resolveDocumentTaxRate(emitLines, taxRate));
 
   const [final] = await db.select().from(billingDocuments).where(eq(billingDocuments.id, id));
+
+  await writeAuditLog({
+    tableName: 'billing_documents',
+    operation: 'UPDATE',
+    recordId: id,
+    beforeData,
+    afterData: {
+      buyerDocType: final?.buyerDocType ?? null,
+      buyerDocNumber: final?.buyerDocNumber ?? null,
+      buyerName: final?.buyerName ?? null,
+      buyerAddress: final?.buyerAddress ?? null,
+      buyerEmail: final?.buyerEmail ?? null,
+      sunatStatus: final?.sunatStatus ?? null,
+    },
+    userId: actor?.userId,
+    userName: actor?.userName ?? undefined,
+    module: 'facturacion',
+    ipAddress: actor?.ip ?? null,
+    description: `Corrección de comprador y reenvío SUNAT para ${doc.documentNumber} (${final?.sunatStatus ?? 'sin estado'})`,
+  });
+
   return { document: final, lines };
 }
 
@@ -1631,7 +1728,7 @@ export async function getDocumentReceipt(id: number, userId?: number) {
 
   // Filter buyer data based on PRINT_CUSTOMER_HEADER
   const hideCustomerData = effectiveActivations['PRINT_CUSTOMER_HEADER'] === false;
-  let finalDoc = doc;
+  let finalDoc: typeof doc & { orderTrackingCode?: string | null } = doc;
   if (hideCustomerData) {
     finalDoc = {
       ...doc,

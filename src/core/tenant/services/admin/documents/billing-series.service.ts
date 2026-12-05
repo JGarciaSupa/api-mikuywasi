@@ -126,27 +126,40 @@ export async function getSeriesById(id: number) {
   return row ? addVirtualFields(row, await getTaxRateForRegister(row.registerId)) : null;
 }
 
-// SUNAT: en emisión electrónica (SEE del contribuyente / OSE) la boleta va con serie B### y la
-// factura con F### (### = 3 letras o números). Las series con E (E001, EB01) son del portal SOL y
-// las numéricas (0001) de comprobantes en papel o contingencia: SUNAT las rechaza por este canal.
-function validateElectronicSeries(documentType: string, series: string): void {
-  const prefix = documentType === 'factura' ? 'F' : documentType === 'boleta' ? 'B' : null;
-  if (!prefix) return;
-  if (!new RegExp(`^${prefix}[A-Z0-9]{3}$`).test(series)) {
-    throw new Error(
-      `La serie de una ${documentType} electrónica debe empezar con ${prefix} y tener 4 caracteres (ej. ${prefix}001; recibido: ${series}). `
-      + 'Las series con E son del portal de SUNAT y las numéricas son para comprobantes en papel: si este documento no se envía a SUNAT, desmarca "Enviar a facturación electrónica".',
-    );
-  }
+// SUNAT: en emisión electrónica (SEE del contribuyente / OSE) la boleta va con serie B###, la
+// factura con F### y las notas de crédito con F###/B### (### = 3 letras o números). Las series
+// con E (E001, EB01) son del portal SOL y las numéricas (0001, 0010) de comprobantes en papel o
+// contingencia: SUNAT las rechaza por este canal.
+export function isValidElectronicSeries(documentType: string, series: string): boolean {
+  const normalized = series.toUpperCase().trim();
+  if (documentType === 'factura') return /^F[A-Z0-9]{3}$/.test(normalized);
+  if (documentType === 'boleta') return /^B[A-Z0-9]{3}$/.test(normalized);
+  if (documentType === 'nota_de_credito') return /^[FB][A-Z0-9]{3}$/.test(normalized);
+  return true;
+}
+
+export function validateElectronicSeries(documentType: string, series: string): void {
+  if (isValidElectronicSeries(documentType, series)) return;
+  const expected =
+    documentType === 'factura' ? 'F (ej. F001)'
+      : documentType === 'boleta' ? 'B (ej. B001)'
+        : 'F o B (ej. FC01 o BC01)';
+  const label =
+    documentType === 'nota_de_credito' ? 'nota de crédito' : documentType;
+  throw new Error(
+    `La serie de una ${label} electrónica debe empezar con ${expected} y tener exactamente 4 caracteres (recibido: ${series}). `
+    + 'Las series con E son del portal de SUNAT y las numéricas son para comprobantes en papel: corrige la serie en Cajas → Documentos o desmarca "Enviar a facturación electrónica".',
+  );
 }
 
 function validateSeriesFormat(documentType: string, series: string): void {
-  // La serie en base de datos guarda exactamente 4 dígitos (ej: 0001).
-  if (documentType === 'factura' || documentType === 'boleta') {
+  // La serie para comprobantes SUNAT (01, 03, 07) tiene exactamente 4 caracteres alfanuméricos.
+  if (documentType === 'factura' || documentType === 'boleta' || documentType === 'nota_de_credito') {
     if (!/^[fFbcFCBC\d][a-zA-Z\d]{3}$/.test(series) && !/^\d{4}$/.test(series)) {
-      const prefix = documentType === 'factura' ? 'F' : 'B';
+      const prefix = documentType === 'factura' ? 'F' : documentType === 'boleta' ? 'B' : 'F o B';
+      const example = documentType === 'nota_de_credito' ? 'FC01/BC01' : `${prefix}001`;
       throw new Error(
-        `La serie de una ${documentType} debe empezar con ${prefix} (electrónica, ej. ${prefix}001) o tener 4 números (en papel, ej. 0001); recibido: ${series}. `
+        `La serie de una ${documentType === 'nota_de_credito' ? 'nota de crédito' : documentType} debe empezar con ${prefix} (electrónica, ej. ${example}) o tener 4 números (en papel, ej. 0001); recibido: ${series}. `
         + 'Las series con E son del portal de SUNAT y no se pueden usar desde el sistema.',
       );
     }
@@ -433,17 +446,52 @@ export async function createOrLinkRegisterDocument(input: CreateRegisterDocument
         throw new Error(`La serie ${series} ya está registrada en el sistema para el comprobante ${documentType}.`);
       }
 
-      // Es de esta caja → actualizar datos base (edición). La regla SUNAT se exige si cambia la
-      // serie o se activa el envío; editar otra cosa de una serie antigua no se bloquea.
+      // Es de esta caja → actualizar datos base (edición). Si el envío a SUNAT queda activo,
+      // exigir siempre formato electrónico SUNAT (evita que sobrevivan series heredadas 0010/E001).
       const sendsToSunat = input.isActiveFacturacion ?? existingSeries.isActiveFacturacion;
-      if (sendsToSunat && (series !== existingSeries.series || !existingSeries.isActiveFacturacion)) {
+      if (sendsToSunat) {
         validateElectronicSeries(documentType, series);
+      }
+
+      // Permitir ajustar correlativo inicial al editar (ej. al migrar de 0010 a B010 arrancando en 1),
+      // validando contra el último comprobante ya emitido con el código de serie destino.
+      let sequentialPatch: { initialSequential: number; lastSequential: number } | null = null;
+      if (input.initialCorrelative !== undefined) {
+        const targetInitial = Math.max(1, Math.trunc(input.initialCorrelative));
+        const targetLast = targetInitial - 1;
+        const seriesChanged = series !== existingSeries.series;
+        const correlativeChanged = targetLast !== existingSeries.lastSequential;
+
+        if (seriesChanged || correlativeChanged) {
+          const [latestForTargetSeries] = await tx
+            .select({ sequential: billingDocuments.sequential })
+            .from(billingDocuments)
+            .where(and(
+              eq(billingDocuments.series, series),
+              eq(billingDocuments.documentType, documentType as any),
+            ))
+            .orderBy(desc(billingDocuments.sequential))
+            .limit(1);
+
+          const highestUsed = latestForTargetSeries?.sequential ?? 0;
+          if (targetLast < highestUsed) {
+            throw new Error(
+              `El correlativo inicial para la serie ${series} no puede ser menor al siguiente disponible (${String(highestUsed + 1).padStart(8, '0')})`,
+            );
+          }
+
+          sequentialPatch = {
+            initialSequential: targetInitial,
+            lastSequential: targetLast,
+          };
+        }
       }
 
       const [updated] = await tx.update(cashRegisterDocumentSeries).set({
         receiptTypeCode: input.receiptTypeCode,
         series,
         description: description ?? existingSeries.description,
+        ...(sequentialPatch ?? {}),
         isActive: input.isActive ?? true,
         isActiveFacturacion: input.isActiveFacturacion ?? existingSeries.isActiveFacturacion,
         updatedAt: new Date(),
