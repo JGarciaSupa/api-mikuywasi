@@ -23,7 +23,7 @@ import { resolveForRegister } from './activation.service';
 import { recalcSplitTotals } from './../documents/order-splits.service';
 import { authorizeVoid, type VoidTarget } from './../documents/void-authorizations.service';
 import type { AuditActor } from './../warehouse/types';
-import { clearOrderDiscount } from './../documents/order-discount-clear';
+import { syncOrderDiscountTotals } from './../documents/order-discount-clear';
 import { assertStockAvailable, adjustProductStock, restoreProductStockForOrder } from './../../shared/product-stock.service';
 import {
   type TaxConfig,
@@ -177,8 +177,7 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
   // al agregar, el pedido vuelve a la cola de cocina (ver syncOrderPreparation).
   const addingToReadyOrder = input.action === 'add' && order.status === 'ready_for_pickup';
   if (!addingToReadyOrder) assertEditable(order.status, orderId);
-  // Editar ítems retira el descuento del pedido (se vuelve a aplicar sobre el pedido nuevo)
-  await clearOrderDiscount(db, orderId);
+  // Los productos agregados después entran a precio normal sin perder el descuento previo.
 
   switch (input.action) {
     case 'add': {
@@ -251,6 +250,8 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
       await db.delete(orderItems).where(eq(orderItems.id, input.orderItemId));
       if (oi.productId) await adjustProductStock(db, oi.productId, oi.quantity);
       await recalcOrderTotals(db, orderId);
+      if (oi.splitId) await recalcSplitTotals(db, oi.splitId);
+      await syncOrderDiscountTotals(db, orderId, oi.splitId);
       await syncDischargeSafe(orderId);
       return { removed: input.orderItemId };
     }
@@ -270,10 +271,13 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
         if (product) assertStockAvailable(product, delta);
       }
 
-      // El total de la línea incluye extras, alternativas y envase por unidad: se escala por unidad
-      // (antes usaba solo el precio base y se perdían los extras al cambiar la cantidad)
+      // El total de la línea incluye extras, alternativas, envase y descuento prorrateado:
+      // se escala por unidad para conservar tanto los extras como el descuento de esa línea.
       const perUnitTotal = prevQty > 0 ? toNum(oi.totalPrice) / prevQty : toNum(oi.unitPrice);
       const newTotalPrice = roundMoney(perUnitTotal * input.quantity);
+      const newDiscountAmount = prevQty > 0
+        ? roundMoney((toNum(oi.discountAmount) * input.quantity) / prevQty, 2)
+        : 0;
       const newTaxSnapshot = rescaleTaxSnapshot(
         oi.taxSnapshot as TaxSnapshotEntry[] | null,
         newTotalPrice,
@@ -284,7 +288,9 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
         .update(orderItems)
         .set({
           quantity: input.quantity,
-          totalPrice: String(newTotalPrice),
+          totalPrice: newTotalPrice.toFixed(2),
+          discountAmount: newDiscountAmount.toFixed(2),
+          discountScope: newDiscountAmount > 0 ? oi.discountScope : null,
           ...(newTaxSnapshot ? { taxSnapshot: newTaxSnapshot as any } : {}),
         })
         .where(eq(orderItems.id, input.orderItemId))
@@ -298,6 +304,8 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
       }
       if (oi.productId && delta !== 0) await adjustProductStock(db, oi.productId, -delta);
       await recalcOrderTotals(db, orderId);
+      if (oi.splitId) await recalcSplitTotals(db, oi.splitId);
+      await syncOrderDiscountTotals(db, orderId, oi.splitId);
 
       if (delta !== 0) await syncDischargeSafe(orderId);
 
@@ -495,15 +503,16 @@ export async function annulOrderItem(
     reasonCatalog: 'ORDER_PRODUCT_DELETE_REASON_CATALOG',
     password: 'PASSWORD_DELETE_PRODUCT',
   }, { type: 'item', orderId, orderItemId });
-  // Anular un ítem retira el descuento del pedido (se vuelve a aplicar sobre lo que queda)
-  await clearOrderDiscount(db, orderId);
 
   if (oi.productId) await adjustProductStock(db, oi.productId, annulQty);
 
   if (isPartial) {
-    // Anulación parcial: la línea conserva el resto; se recalcula su total por la nueva cantidad.
+    // Anulación parcial: la línea conserva el resto; prorratea totalPrice (con extras),
+    // discountAmount e impuestos según la proporción de unidades restantes.
     const remaining = oi.quantity - annulQty;
-    const newTotalPrice = roundMoney(toNum(oi.unitPrice) * remaining);
+    const ratio = oi.quantity > 0 ? remaining / oi.quantity : 0;
+    const newTotalPrice = roundMoney(toNum(oi.totalPrice) * ratio, 2);
+    const newDiscountAmount = roundMoney(toNum(oi.discountAmount) * ratio, 2);
     const newTaxSnapshot = rescaleTaxSnapshot(
       oi.taxSnapshot as TaxSnapshotEntry[] | null,
       newTotalPrice,
@@ -512,10 +521,15 @@ export async function annulOrderItem(
     await db.update(orderItems)
       .set({
         quantity: remaining,
-        totalPrice: String(newTotalPrice),
+        totalPrice: newTotalPrice.toFixed(2),
+        discountAmount: newDiscountAmount.toFixed(2),
+        discountScope: newDiscountAmount > 0 ? oi.discountScope : null,
         ...(newTaxSnapshot ? { taxSnapshot: newTaxSnapshot as any } : {}),
       })
       .where(eq(orderItems.id, orderItemId));
+    await db.update(orderItemExtras)
+      .set({ totalPrice: sql`ROUND(${orderItemExtras.totalPrice} * ${remaining}::numeric / ${oi.quantity}, 2)` })
+      .where(eq(orderItemExtras.orderItemId, orderItemId));
   } else {
     // Anulación total: soft-delete de la línea (la fila se conserva con deleted_at).
     await db.update(orderItems).set({ deletedAt: new Date() }).where(eq(orderItems.id, orderItemId));
@@ -535,6 +549,7 @@ export async function annulOrderItem(
   if (oi.splitId) {
     await recalcSplitTotals(db, oi.splitId);
   }
+  await syncOrderDiscountTotals(db, orderId, oi.splitId);
   // La descarga sigue a los ítems vigentes: repone los insumos de la porción anulada
   await syncDischargeSafe(orderId);
   return { annulled: orderItemId, quantity: annulQty, partial: isPartial };

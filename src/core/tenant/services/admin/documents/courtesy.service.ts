@@ -69,13 +69,19 @@ async function authorizeCourtesy(
   return authorizedById;
 }
 
-async function loadOpenOrder(db: Db, orderId: string, opts: { allowSplits?: boolean } = {}) {
+async function loadOpenOrder(
+  db: Db,
+  orderId: string,
+  opts: { allowSplits?: boolean; allowOrderDiscount?: boolean } = {},
+) {
   const [order] = await db.select().from(orders).where(eq(orders.id, orderId));
   if (!order) throw new Error('Pedido no encontrado');
   if (order.status === 'cancelled' || order.status === 'completed') throw new Error('El pedido ya está anulado o cerrado');
   if (order.paymentStatus === 'paid') throw new Error('El pedido ya está pagado');
   if (order.transferredSessionId != null) throw new Error('El pedido está transferido a caja; regrésalo para modificarlo');
-  if (toNum(order.discountAmount) > 0) throw new Error('El pedido tiene un descuento: quítalo antes de dar la cortesía');
+  if (!opts.allowOrderDiscount && toNum(order.discountAmount) > 0) {
+    throw new Error('El pedido tiene un descuento: quítalo antes de dar la cortesía');
+  }
   const [split] = await db.select({ id: orderSplits.id }).from(orderSplits).where(eq(orderSplits.orderId, orderId)).limit(1);
   if (split && !opts.allowSplits) throw new Error('Da la cortesía antes de dividir la cuenta');
   return order;
@@ -323,11 +329,14 @@ export async function giveOrderCourtesy(orderId: string, input: CourtesyInput, a
 /** Cortesía de un producto del pedido abierto: la línea queda en 0. */
 export async function giveItemCourtesy(orderId: string, itemId: number, input: CourtesyInput, actor?: AuditActor) {
   const db = getTenantDb();
-  const order = await loadOpenOrder(db, orderId);
+  const order = await loadOpenOrder(db, orderId, { allowOrderDiscount: true });
   const [line] = await db.select().from(orderItems).where(eq(orderItems.id, itemId));
   if (!line || line.orderId !== orderId) throw new Error('Producto no encontrado en el pedido');
   if (line.deletedAt) throw new Error('El producto está anulado');
   if (line.isCourtesy) throw new Error('El producto ya es cortesía');
+  if (toNum(line.discountAmount) > 0) {
+    throw new Error('Este producto tiene un descuento aplicado: quita el descuento antes de darlo como cortesía');
+  }
   const amount = r2(toNum(line.totalPrice));
   if (amount <= 0) throw new Error('El producto no tiene importe');
 
@@ -358,7 +367,7 @@ export async function giveItemCourtesy(orderId: string, itemId: number, input: C
 /** Quita la cortesía de un producto del pedido abierto (vuelve a su precio). */
 export async function removeItemCourtesy(orderId: string, itemId: number, actor?: AuditActor) {
   const db = getTenantDb();
-  const order = await loadOpenOrder(db, orderId);
+  const order = await loadOpenOrder(db, orderId, { allowOrderDiscount: true });
   const [line] = await db.select().from(orderItems).where(eq(orderItems.id, itemId));
   if (!line || line.orderId !== orderId || line.deletedAt) throw new Error('Producto no encontrado en el pedido');
   if (!line.isCourtesy) throw new Error('El producto no es cortesía');
@@ -420,13 +429,16 @@ export async function revertSplitCourtesy(db: Db, orderId: string, splitId: numb
  */
 export async function giveSplitCourtesy(orderId: string, splitId: number, input: CourtesyInput, actor?: AuditActor) {
   const db = getTenantDb();
-  const order = await loadOpenOrder(db, orderId, { allowSplits: true });
+  const order = await loadOpenOrder(db, orderId, { allowSplits: true, allowOrderDiscount: true });
   const [split] = await db.select().from(orderSplits)
     .where(and(eq(orderSplits.id, splitId), eq(orderSplits.orderId, orderId)));
   if (!split) throw new Error('Cuenta no encontrada en el pedido');
   if (split.paymentStatus === 'paid') throw new Error('La cuenta ya está cobrada');
   if (split.splitType !== 'by_item') {
     throw new Error('Solo se puede regalar una cuenta dividida por productos; en cuentas por monto da la cortesía antes de dividir');
+  }
+  if (toNum(split.discountAmount) > 0) {
+    throw new Error('Esta cuenta tiene un descuento aplicado: quítalo antes de dar la cortesía');
   }
   const reason = await loadCourtesyReason(db, order.branchId, input.reasonId);
 

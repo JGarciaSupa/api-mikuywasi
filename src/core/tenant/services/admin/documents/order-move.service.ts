@@ -15,6 +15,7 @@ import { getActiveSessionForBranch, getActiveSessionForUserInBranch } from './ca
 import { resolveForRegister } from '../config-local/activation.service';
 import { writeAuditLog } from '../warehouse/shared/audit.service';
 import { syncOrderDischarge } from '../warehouse/sales-discharge.service';
+import { syncOrderDiscountTotals } from './order-discount-clear';
 
 const ENABLE_TABLE_MOVE = 'ENABLE_TABLE_MOVE';
 const ACTIVE_STATUSES = ['pending', 'confirmed', 'preparing', 'ready_for_pickup', 'dispatched'] as const;
@@ -125,13 +126,14 @@ async function genTrackingCode(db: DbOrTx): Promise<string> {
 }
 
 // Mueve ítems (total o parcial) del pedido origen al destino, clonando la fila completa
-// (impuestos/costo/extras) y prorrateando cuando es cantidad parcial.
+// (impuestos/costo/extras/descuento) y prorrateando cuando es cantidad parcial.
 async function moveItems(
   db: DbOrTx,
   sourceOrderId: string,
   targetOrderId: string,
   moves: MoveItemInput[],
-) {
+): Promise<{ movedDiscount: boolean }> {
+  let movedDiscount = false;
   for (const mv of moves) {
     const [item] = await db.select().from(orderItems)
       .where(and(eq(orderItems.id, mv.orderItemId), eq(orderItems.orderId, sourceOrderId)));
@@ -140,8 +142,12 @@ async function moveItems(
     const moveQty = Math.min(Math.max(1, Math.floor(mv.quantity)), item.quantity);
     const full = moveQty >= item.quantity;
     const perUnit = item.quantity > 0 ? toNum(item.totalPrice) / item.quantity : 0;
-    const movedTotal = round(perUnit * moveQty);
+    const movedTotal = full ? round(toNum(item.totalPrice)) : round(perUnit * moveQty);
     const ratio = item.quantity > 0 ? moveQty / item.quantity : 1;
+    const origDisc = toNum(item.discountAmount);
+    const movedDisc = full ? round(origDisc) : round(origDisc * ratio);
+    const remDisc = round(origDisc - movedDisc);
+    if (movedDisc > 0) movedDiscount = true;
 
     const [newItem] = await db.insert(orderItems).values({
       orderId: targetOrderId,
@@ -155,8 +161,10 @@ async function moveItems(
       selectedAlternatives: item.selectedAlternatives,
       packagingFee: item.packagingFee,
       notes: item.notes,
-      totalPrice: String(movedTotal),
+      totalPrice: movedTotal.toFixed(2),
       unitCost: item.unitCost,
+      discountAmount: movedDisc.toFixed(2),
+      discountScope: movedDisc > 0 ? item.discountScope : null,
       taxSnapshot: prorateTax(item.taxSnapshot as TaxSnap[] | null, ratio) as any,
     }).returning();
 
@@ -188,11 +196,14 @@ async function moveItems(
       const remQty = item.quantity - moveQty;
       await db.update(orderItems).set({
         quantity: remQty,
-        totalPrice: String(round(toNum(item.totalPrice) - movedTotal)),
+        totalPrice: round(toNum(item.totalPrice) - movedTotal).toFixed(2),
+        discountAmount: remDisc.toFixed(2),
+        discountScope: remDisc > 0 ? item.discountScope : null,
         taxSnapshot: prorateTax(item.taxSnapshot as TaxSnap[] | null, remQty / item.quantity) as any,
       }).where(eq(orderItems.id, item.id));
     }
   }
+  return { movedDiscount };
 }
 
 // Ajusta la descarga de stock de un pedido a sus ítems tras moverlos (ver syncOrderDischarge).
@@ -326,11 +337,39 @@ export async function moveOrderToTable(input: MoveOrderInput) {
         moves = items!;
       }
 
-      await moveItems(tx, orderId, targetOrderId, moves);
+      // Regla de unicidad: no fusionar productos con descuento hacia una mesa que ya tiene descuento activo
+      if (destActive && toNum(destActive.discountAmount) > 0) {
+        const movingIds = moves.map((m) => m.orderItemId);
+        const movingRows = movingIds.length
+          ? await tx.select({ discountAmount: orderItems.discountAmount }).from(orderItems).where(and(eq(orderItems.orderId, orderId), inArray(orderItems.id, movingIds)))
+          : [];
+        if (movingRows.some((r) => toNum(r.discountAmount) > 0)) {
+          throw new Error('Ambas mesas tienen un descuento activo; quita uno antes de fusionar para mantener un solo descuento por pedido');
+        }
+      }
 
-      // Recalcular totales/impuestos de ambos pedidos.
+      const { movedDiscount } = await moveItems(tx, orderId, targetOrderId, moves);
+
+      // Si se movieron ítems con descuento a un pedido destino sin descuento previo, migrar su metadata
+      if (movedDiscount && (!destActive || toNum(destActive.discountAmount) <= 0)) {
+        await tx.update(orders).set({
+          discountScope: order.discountScope ?? 'item',
+          discountReasonId: order.discountReasonId,
+          discountMotivo: order.discountMotivo,
+          discountMode: order.discountMode,
+          discountValue: order.discountValue,
+          discountById: order.discountById,
+          discountAuthorizedById: order.discountAuthorizedById,
+          discountAt: order.discountAt,
+          updatedAt: new Date(),
+        }).where(eq(orders.id, targetOrderId));
+      }
+
+      // Recalcular totales/impuestos y sincronizar descuentos de ambos pedidos.
       await recalcTotals(tx, targetOrderId);
       await recalcTotals(tx, orderId);
+      await syncOrderDiscountTotals(tx as never, targetOrderId);
+      await syncOrderDiscountTotals(tx as never, orderId);
 
       // Si el origen quedó sin ítems, se cierra (sin revertir stock: los ítems se movieron).
       const remaining = await tx.select({ id: orderItems.id }).from(orderItems).where(and(eq(orderItems.orderId, orderId), isNull(orderItems.deletedAt))).limit(1);

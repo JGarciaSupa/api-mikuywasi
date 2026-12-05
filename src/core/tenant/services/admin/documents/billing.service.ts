@@ -1775,10 +1775,15 @@ export async function getDocumentReceipt(id: number, userId?: number) {
   // ítem no tiene snapshot, queda sin desglose y el PDF cae al total agregado.
   const receiptItemIds = rawLines.map((l) => l.orderItemId).filter((v): v is number => v != null);
   const receiptItems = receiptItemIds.length
-    ? await db.select({ id: orderItems.id, taxSnapshot: orderItems.taxSnapshot })
+    ? await db.select({
+        id: orderItems.id,
+        taxSnapshot: orderItems.taxSnapshot,
+        discountAmount: orderItems.discountAmount,
+        discountScope: orderItems.discountScope,
+      })
         .from(orderItems).where(inArray(orderItems.id, receiptItemIds))
     : [];
-  const snapshotByItemId = new Map(receiptItems.map((r) => [r.id, r.taxSnapshot as TaxSnapshotEntry[] | null]));
+  const receiptItemById = new Map(receiptItems.map((r) => [r.id, r]));
 
   // Nota de venta (documento interno, no va a SUNAT): cada producto muestra los extras que eligió
   // el cliente, agrupados como en la comanda ("Salsa: Fudge, Chocolate"). Boleta y factura no
@@ -1787,12 +1792,17 @@ export async function getDocumentReceipt(id: number, userId?: number) {
     ? await loadOrderItemExtrasDesc(receiptItemIds)
     : new Map<number, string>();
 
-  const lines = rawLines.map((l) => ({
-    ...l,
-    alternativesDesc: l.alternativesDesc
-      ?? (l.orderItemId != null ? extrasDescByItemId.get(l.orderItemId) ?? null : null),
-    taxes: (l.orderItemId != null ? snapshotByItemId.get(l.orderItemId) : null) ?? null,
-  }));
+  const lines = rawLines.map((l) => {
+    const oi = l.orderItemId != null ? receiptItemById.get(l.orderItemId) : undefined;
+    return {
+      ...l,
+      alternativesDesc: l.alternativesDesc
+        ?? (l.orderItemId != null ? extrasDescByItemId.get(l.orderItemId) ?? null : null),
+      taxes: (oi?.taxSnapshot as TaxSnapshotEntry[] | null) ?? null,
+      discountAmount: oi?.discountAmount ?? '0.00',
+      discountScope: oi?.discountScope ?? null,
+    };
+  });
   const taxBreakdown = aggregateTaxBreakdown(lines.map((l) => l.taxes));
 
   // Datos de la sucursal para el encabezado del comprobante
@@ -1905,25 +1915,48 @@ export async function getDocumentReceipt(id: number, userId?: number) {
     };
   }
 
-  // Descuento del pedido y tracking code (informativo)
+  // Descuento del pedido o de la cuenta dividida (by_item) y tracking code (informativo)
   const [orderDiscount] = await db
     .select({
       discountAmount: orders.discountAmount,
       discountMotivo: orders.discountMotivo,
+      discountScope: orders.discountScope,
       trackingCode: orders.trackingCode,
     })
     .from(orders)
     .where(eq(orders.id, doc.orderId));
 
+  let resolvedDiscountAmount = orderDiscount?.discountAmount ?? '0.00';
+  let resolvedDiscountMotivo = orderDiscount?.discountMotivo ?? null;
+  let resolvedDiscountScope = orderDiscount?.discountScope ?? null;
+
   // Cuenta dividida: el comprobante muestra el pedido con el sufijo de su cuenta (#20260090-1)
+  // y si es división por productos, muestra únicamente el descuento propio de esa cuenta.
   let receiptOrderCode = orderDiscount?.trackingCode ?? null;
-  if (receiptOrderCode && doc.splitId != null) {
-    const [seq] = await db
-      .select({ n: count() })
+  if (doc.splitId != null) {
+    const [splitRow] = await db
+      .select({
+        splitType: orderSplits.splitType,
+        discountAmount: orderSplits.discountAmount,
+        discountMotivo: orderSplits.discountMotivo,
+        discountScope: orderSplits.discountScope,
+      })
       .from(orderSplits)
-      .where(and(eq(orderSplits.orderId, doc.orderId), lte(orderSplits.id, doc.splitId)));
-    receiptOrderCode = orderCodeWithSplit(receiptOrderCode, seq?.n ?? null);
+      .where(eq(orderSplits.id, doc.splitId));
+    if (splitRow?.splitType === 'by_item') {
+      resolvedDiscountAmount = splitRow.discountAmount ?? '0.00';
+      resolvedDiscountMotivo = splitRow.discountMotivo ?? null;
+      resolvedDiscountScope = splitRow.discountScope ?? null;
+    }
+    if (receiptOrderCode) {
+      const [seq] = await db
+        .select({ n: count() })
+        .from(orderSplits)
+        .where(and(eq(orderSplits.orderId, doc.orderId), lte(orderSplits.id, doc.splitId)));
+      receiptOrderCode = orderCodeWithSplit(receiptOrderCode, seq?.n ?? null);
+    }
   }
+  const showDiscountReason = effectiveActivations['PRINT_DISCOUNT_REASON'] !== false;
 
   if (receiptOrderCode) {
     finalDoc = {
@@ -1972,8 +2005,9 @@ export async function getDocumentReceipt(id: number, userId?: number) {
       advanceAmount: '0.00',
       serviceAmount: String(serviceAmount.toFixed(2)),
       buyerDocLabel,
-      discountAmount: orderDiscount?.discountAmount ?? '0.00',
-      discountMotivo: orderDiscount?.discountMotivo ?? null,
+      discountAmount: resolvedDiscountAmount,
+      discountMotivo: showDiscountReason ? resolvedDiscountMotivo : null,
+      discountScope: resolvedDiscountScope,
       orderTrackingCode: receiptOrderCode,
       // Cortesía: imprimir el valor de referencia de los productos (activación de la caja)
       printValuedCourtesies: !!effectiveActivations['print_valued_courtesies'],

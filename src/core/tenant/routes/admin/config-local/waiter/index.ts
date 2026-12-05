@@ -18,7 +18,13 @@ import {
 import { validateCreateOrderFromToken } from '../../../../validations/client/order.validation';
 import { payOrderWithMultiplePaymentsController, listOrderPaymentsController } from '../../../../controllers/admin/documents/order-payments.controller';
 import { validateMultiPayment } from '../../../../validations/admin/config-local/order-payments.validation';
-import { applyOrderDiscountController, removeOrderDiscountController } from '../../../../controllers/admin/documents/order-discount.controller';
+import {
+  applyOrderDiscountController,
+  applyItemDiscountController,
+  applySplitDiscountController,
+  removeOrderDiscountController,
+  removeSplitDiscountController,
+} from '../../../../controllers/admin/documents/order-discount.controller';
 import { validateApplyDiscount } from '../../../../validations/admin/config-local/order-discount.validation';
 import { giveOrderCourtesyController, giveItemCourtesyController, giveSplitCourtesyController, removeItemCourtesyController } from '../../../../controllers/admin/documents/courtesy.controller';
 import { validateCourtesy } from '../../../../validations/admin/config-local/courtesy.validation';
@@ -41,6 +47,9 @@ routes.post('/orders/:id/payments', auditForeignOrder('Cobro', orderIdFromParam(
 const canGiveDiscount = requirePermission('pedidos', 'pedidos.descuento');
 routes.post('/orders/:id/discount', canGiveDiscount, validateApplyDiscount, applyOrderDiscountController);
 routes.delete('/orders/:id/discount', canGiveDiscount, removeOrderDiscountController);
+routes.post('/orders/:id/items/:itemId/discount', canGiveDiscount, validateApplyDiscount, applyItemDiscountController);
+routes.post('/orders/:id/splits/:splitId/discount', canGiveDiscount, validateApplyDiscount, applySplitDiscountController);
+routes.delete('/orders/:id/splits/:splitId/discount', canGiveDiscount, removeSplitDiscountController);
 // Cortesías (motivo del catálogo + contraseña de supervisor, salvo seguridad.cortesia_sin_contrasena)
 const canGiveCourtesy = requirePermission('pedidos', 'pedidos.cortesia');
 routes.post('/orders/:id/courtesy', canGiveCourtesy, validateCourtesy, giveOrderCourtesyController);

@@ -1,6 +1,6 @@
 import { getSessionCourtesies } from './courtesy.service';
 import {
-  cashSessions, cashMovements, cashRegisters, branches, orders, billingDocuments, paymentMethods,
+  cashSessions, cashMovements, cashRegisters, branches, orders, orderSplits, billingDocuments, paymentMethods,
   cashSessionParticipants, cashRegisterDocumentSeries, orderPayments, users as usersTable,
 } from '../../../../../db/tenant/schema';
 import { eq, and, ne, inArray, asc, gte, lte } from 'drizzle-orm';
@@ -338,22 +338,62 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
   const expenses = manual.filter((m) => m.type === 'expense' || m.type === 'withdrawal');
   const incomes = manual.filter((m) => m.type === 'income' || m.type === 'deposit');
 
-  // ── Descuentos (pedidos con descuento cobrados o generados en el turno) ──
+  // ── Descuentos (pedidos y cuentas divididas con descuento cobrados o generados en el turno) ──
   const discountRows = orderIds.length
     ? await db
       .select({
+        id: orders.id,
         trackingCode: orders.trackingCode,
         amount: orders.discountAmount,
         motivo: orders.discountMotivo,
+        scope: orders.discountScope,
         total: orders.total,
         at: orders.discountAt,
       })
       .from(orders)
       .where(inArray(orders.id, orderIds))
     : [];
-  const discounts = discountRows
-    .filter((d) => toNum(d.amount) > 0)
-    .map((d) => ({ orderTrackingCode: d.trackingCode, amount: toNum(d.amount), reason: d.motivo, orderTotal: toNum(d.total), at: d.at }));
+  const splitDiscountRows = orderIds.length
+    ? await db
+      .select({
+        orderId: orderSplits.orderId,
+        label: orderSplits.label,
+        splitType: orderSplits.splitType,
+        amount: orderSplits.discountAmount,
+        motivo: orderSplits.discountMotivo,
+        scope: orderSplits.discountScope,
+        total: orderSplits.total,
+        at: orderSplits.discountAt,
+      })
+      .from(orderSplits)
+      .where(inArray(orderSplits.orderId, orderIds))
+    : [];
+  const trackingByOrderId = new Map(discountRows.map((d) => [d.id, d.trackingCode]));
+  const ordersWithSplitDiscounts = new Set(
+    splitDiscountRows.filter((s) => s.splitType === 'by_item' && toNum(s.amount) > 0).map((s) => s.orderId),
+  );
+  const discounts = [
+    ...discountRows
+      .filter((d) => toNum(d.amount) > 0 && !ordersWithSplitDiscounts.has(d.id))
+      .map((d) => ({
+        orderTrackingCode: d.trackingCode,
+        amount: toNum(d.amount),
+        reason: d.motivo,
+        scope: d.scope,
+        orderTotal: toNum(d.total),
+        at: d.at,
+      })),
+    ...splitDiscountRows
+      .filter((s) => s.splitType === 'by_item' && toNum(s.amount) > 0)
+      .map((s) => ({
+        orderTrackingCode: trackingByOrderId.get(s.orderId) ? `${trackingByOrderId.get(s.orderId)} (${s.label})` : s.label,
+        amount: toNum(s.amount),
+        reason: s.motivo,
+        scope: s.scope,
+        orderTotal: toNum(s.total),
+        at: s.at,
+      })),
+  ];
 
   // ── Pedidos generados en otro turno y cobrados en este ──
   const foreignOrderIds = new Set(movements

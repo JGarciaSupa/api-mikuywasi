@@ -3,6 +3,7 @@ import { orders, orderItems, orderItemExtras, orderSplits, tables, orderPayments
 
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { type TaxSnapshotEntry, prorateTaxSnapshot } from '../../shared/taxes.service';
+import { syncOrderDiscountTotals } from './order-discount-clear';
 import { recordSplitSaleIncome, reverseSplitSaleIncome, getActiveSessionForUserInBranch } from './cash.service';
 import { findPaymentMethodByName } from '../config-local/payment-method.service';
 import type { AuditActor } from '../warehouse/types';
@@ -403,12 +404,78 @@ export async function assignItems(orderId: string, input: AssignItemsInput) {
 
   // Validate all items belong to this order
   const items = await db
-    .select({ id: orderItems.id, splitId: orderItems.splitId })
+    .select({
+      id: orderItems.id,
+      splitId: orderItems.splitId,
+      discountAmount: orderItems.discountAmount,
+      discountScope: orderItems.discountScope,
+    })
     .from(orderItems)
     .where(and(eq(orderItems.orderId, orderId), inArray(orderItems.id, input.itemIds), isNull(orderItems.deletedAt)));
 
   if (items.length !== input.itemIds.length) {
     throw new Error('Uno o más ítems no pertenecen a este pedido');
+  }
+
+  // Regla de unicidad: si se mueven ítems con descuento a otra cuenta que ya tiene descuento propio, bloquear
+  type SplitDiscountMeta = {
+    discountScope: string | null;
+    discountReasonId: number | null;
+    discountMotivo: string | null;
+    discountMode: string | null;
+    discountValue: string | null;
+    discountById: number | null;
+    discountAuthorizedById: number | null;
+    discountAt: Date | null;
+  };
+  const movingDiscounted = items.filter((i) => Number(i.discountAmount ?? 0) > 0 && i.splitId !== input.splitId);
+  let inheritMeta: SplitDiscountMeta | null = null;
+  if (movingDiscounted.length > 0 && input.splitId !== null) {
+    const [targetSplit] = await db.select().from(orderSplits).where(eq(orderSplits.id, input.splitId));
+    const sourceSplitIds = [...new Set(movingDiscounted.map((i) => i.splitId))];
+    if (sourceSplitIds.length > 1) {
+      throw new Error('No se pueden mezclar productos con descuentos de cuentas distintas en una misma cuenta');
+    }
+    const srcSplitId = sourceSplitIds[0];
+    let srcMeta: SplitDiscountMeta | null = null;
+    if (srcSplitId != null) {
+      const [srcSplit] = await db.select().from(orderSplits).where(eq(orderSplits.id, srcSplitId));
+      if (srcSplit) {
+        srcMeta = {
+          discountScope: srcSplit.discountScope,
+          discountReasonId: srcSplit.discountReasonId,
+          discountMotivo: srcSplit.discountMotivo,
+          discountMode: srcSplit.discountMode,
+          discountValue: srcSplit.discountValue,
+          discountById: srcSplit.discountById,
+          discountAuthorizedById: srcSplit.discountAuthorizedById,
+          discountAt: srcSplit.discountAt,
+        };
+      }
+    } else {
+      const [ord] = await db.select().from(orders).where(eq(orders.id, orderId));
+      if (ord) {
+        srcMeta = {
+          discountScope: ord.discountScope,
+          discountReasonId: ord.discountReasonId,
+          discountMotivo: ord.discountMotivo,
+          discountMode: ord.discountMode,
+          discountValue: ord.discountValue,
+          discountById: ord.discountById,
+          discountAuthorizedById: ord.discountAuthorizedById,
+          discountAt: ord.discountAt,
+        };
+      }
+    }
+    if (targetSplit && Number(targetSplit.discountAmount ?? 0) > 0) {
+      // Solo se permite si provienen exactamente del mismo descuento original heredado del pedido
+      const sameInherited = srcSplitId == null && targetSplit.discountReasonId != null && targetSplit.discountReasonId === srcMeta?.discountReasonId && targetSplit.discountAt?.getTime() === srcMeta?.discountAt?.getTime();
+      if (!sameInherited) {
+        throw new Error('La cuenta destino ya tiene un descuento activo; quita uno antes de mover el producto');
+      }
+    } else if (srcMeta) {
+      inheritMeta = srcMeta;
+    }
   }
 
   // Prevent moving items that are already billed in another split
@@ -439,10 +506,17 @@ export async function assignItems(orderId: string, input: AssignItemsInput) {
     .set({ splitId: input.splitId })
     .where(inArray(orderItems.id, input.itemIds));
 
-  // Recalculate totals for all affected splits
+  // Recalculate totals and sync discounts for all affected splits
+  if (inheritMeta && input.splitId !== null) {
+    await db.update(orderSplits).set({ ...inheritMeta, updatedAt: new Date() }).where(eq(orderSplits.id, input.splitId));
+  }
   const splitsToRecalc = new Set([...previousSplitIds, ...(input.splitId !== null ? [input.splitId] : [])]);
   for (const sid of splitsToRecalc) {
     await recalcSplitTotals(db, sid);
+    await syncOrderDiscountTotals(db, orderId, sid);
+  }
+  if (splitsToRecalc.size === 0) {
+    await syncOrderDiscountTotals(db, orderId, null);
   }
 
   await syncOrderPaymentStatus(db, orderId);
@@ -696,10 +770,36 @@ export async function deleteSplit(splitId: number, orderId: string) {
     throw new Error('No se puede eliminar una cuenta que ya tiene un comprobante emitido');
   }
 
+  // Si la cuenta tiene descuento activo y quedan otras cuentas, pedir retirarlo antes de eliminarla
+  // para no dejar ítems huérfanos sin cabecera. Si es la última cuenta, el descuento vuelve al pedido.
+  const otherSplits = await db
+    .select({ id: orderSplits.id })
+    .from(orderSplits)
+    .where(and(eq(orderSplits.orderId, orderId), sql`${orderSplits.id} <> ${splitId}`));
+  const splitHasDiscount = Number(split.discountAmount ?? 0) > 0;
+  if (splitHasDiscount && otherSplits.length > 0) {
+    throw new Error('Quita el descuento de esta cuenta antes de eliminarla');
+  }
+
   // Return items to unassigned
   await db.update(orderItems).set({ splitId: null }).where(eq(orderItems.splitId, splitId));
 
   await db.delete(orderSplits).where(eq(orderSplits.id, splitId));
+  if (splitHasDiscount && otherSplits.length === 0) {
+    await db.update(orders).set({
+      discountAmount: split.discountAmount,
+      discountScope: split.discountScope,
+      discountReasonId: split.discountReasonId,
+      discountMotivo: split.discountMotivo,
+      discountMode: split.discountMode,
+      discountValue: split.discountValue,
+      discountById: split.discountById,
+      discountAuthorizedById: split.discountAuthorizedById,
+      discountAt: split.discountAt,
+      updatedAt: new Date(),
+    }).where(eq(orders.id, orderId));
+  }
+  await syncOrderDiscountTotals(db, orderId, null);
   await syncOrderPaymentStatus(db, orderId);
 }
 
@@ -723,18 +823,47 @@ export async function splitItemQuantity(
   if (!Number.isInteger(qty) || qty <= 0) throw new Error('La cantidad debe ser un entero mayor a 0');
   if (qty >= item.quantity) throw new Error('La cantidad a dividir debe ser menor a la cantidad total del ítem');
 
+  let inheritSplitMeta: Record<string, any> | null = null;
   if (targetSplitId !== null) {
     const [split] = await db
-      .select({ id: orderSplits.id })
+      .select()
       .from(orderSplits)
       .where(and(eq(orderSplits.id, targetSplitId), eq(orderSplits.orderId, orderId)));
     if (!split) throw new Error('La cuenta no pertenece a este pedido');
+    if (Number(item.discountAmount ?? 0) > 0 && item.splitId !== targetSplitId) {
+      const srcMeta = item.splitId != null
+        ? (await db.select().from(orderSplits).where(eq(orderSplits.id, item.splitId)))[0]
+        : (await db.select().from(orders).where(eq(orders.id, orderId)))[0];
+      if (Number(split.discountAmount ?? 0) > 0) {
+        const sameInherited = item.splitId == null && split.discountReasonId != null && split.discountReasonId === srcMeta?.discountReasonId && split.discountAt?.getTime() === srcMeta?.discountAt?.getTime();
+        if (!sameInherited) {
+          throw new Error('La cuenta destino ya tiene un descuento activo; quita uno antes de dividir el producto hacia ella');
+        }
+      } else if (srcMeta) {
+        inheritSplitMeta = {
+          discountScope: srcMeta.discountScope,
+          discountReasonId: srcMeta.discountReasonId,
+          discountMotivo: srcMeta.discountMotivo,
+          discountMode: srcMeta.discountMode,
+          discountValue: srcMeta.discountValue,
+          discountById: srcMeta.discountById,
+          discountAuthorizedById: srcMeta.discountAuthorizedById,
+          discountAt: srcMeta.discountAt,
+        };
+      }
+    }
   }
 
   const remainQty = item.quantity - qty;
-  const pricePerUnit = parseFloat(item.totalPrice) / item.quantity;
-  const newTotalPrice = (pricePerUnit * qty).toFixed(2);
-  const remainTotalPrice = (pricePerUnit * remainQty).toFixed(2);
+  const origTotal = Number(item.totalPrice);
+  const newTotalNum = r2((origTotal * qty) / item.quantity);
+  const remainTotalNum = r2(origTotal - newTotalNum);
+  const newTotalPrice = newTotalNum.toFixed(2);
+  const remainTotalPrice = remainTotalNum.toFixed(2);
+
+  const origDisc = Number(item.discountAmount ?? 0);
+  const newDiscNum = r2((origDisc * qty) / item.quantity);
+  const remainDiscNum = r2(origDisc - newDiscNum);
 
   // El importe se reparte por cantidad, así que los impuestos se prorratean con la
   // misma razón. Sin esto la mitad nueva sale sin taxSnapshot y su comprobante cae
@@ -748,6 +877,8 @@ export async function splitItemQuantity(
     .set({
       quantity: remainQty,
       totalPrice: remainTotalPrice,
+      discountAmount: remainDiscNum.toFixed(2),
+      discountScope: remainDiscNum > 0 ? item.discountScope : null,
       ...(remainTaxSnapshot ? { taxSnapshot: remainTaxSnapshot as any } : {}),
     })
     .where(eq(orderItems.id, itemId));
@@ -758,12 +889,16 @@ export async function splitItemQuantity(
     productId: item.productId,
     salesChannelId: item.salesChannelId,
     productName: item.productName,
+    shortName: item.shortName,
     unitPrice: item.unitPrice,
     quantity: qty,
     selectedAlternatives: item.selectedAlternatives as any,
     packagingFee: item.packagingFee,
     notes: item.notes,
     totalPrice: newTotalPrice,
+    unitCost: item.unitCost,
+    discountAmount: newDiscNum.toFixed(2),
+    discountScope: newDiscNum > 0 ? item.discountScope : null,
     taxSnapshot: newTaxSnapshot as any,
   }).returning();
 
@@ -785,10 +920,20 @@ export async function splitItemQuantity(
       .where(eq(orderItemExtras.id, ex.id));
   }
 
+  if (inheritSplitMeta && targetSplitId !== null) {
+    await db.update(orderSplits).set({ ...inheritSplitMeta, updatedAt: new Date() }).where(eq(orderSplits.id, targetSplitId));
+  }
+
   const splitsToRecalc = new Set<number>();
   if (item.splitId !== null) splitsToRecalc.add(item.splitId);
   if (targetSplitId !== null) splitsToRecalc.add(targetSplitId);
-  for (const sid of splitsToRecalc) await recalcSplitTotals(db, sid);
+  for (const sid of splitsToRecalc) {
+    await recalcSplitTotals(db, sid);
+    await syncOrderDiscountTotals(db, orderId, sid);
+  }
+  if (splitsToRecalc.size === 0) {
+    await syncOrderDiscountTotals(db, orderId, null);
+  }
 
   await syncOrderPaymentStatus(db, orderId);
   return listSplits(orderId);
