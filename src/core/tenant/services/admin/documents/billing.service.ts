@@ -859,6 +859,14 @@ export async function createDocument(input: CreateDocumentInput) {
       throw new Error('La cuenta debe estar pagada antes de emitir un comprobante');
     }
   } else {
+    const [existingSplit] = await db
+      .select({ id: orderSplits.id })
+      .from(orderSplits)
+      .where(eq(orderSplits.orderId, input.orderId))
+      .limit(1);
+    if (existingSplit) {
+      throw new Error('El pedido tiene cuentas divididas; el comprobante debe emitirse por cada cuenta.');
+    }
     if (order.paymentStatus !== 'paid') {
       throw new Error('El pedido debe estar pagado antes de emitir un comprobante');
     }

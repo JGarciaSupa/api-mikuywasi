@@ -94,6 +94,98 @@ async function assertOrderEditable(db: ReturnType<typeof getTenantDb>, orderId: 
   }
 }
 
+export interface SplitCompletionItem {
+  splitId: number | null;
+  isCourtesy?: boolean | null;
+  totalPrice?: string | number | null;
+}
+
+export interface SplitCompletionSplit {
+  splitType?: string | null;
+  paymentStatus: string;
+  total?: string | number | null;
+}
+
+export interface SplitCompletionResult {
+  status: 'unpaid' | 'paid' | 'review_pending';
+  isFullyPaid: boolean;
+  paidTotal: number;
+  targetTotal: number;
+  remainingAmount: number;
+  unassignedBillableCount: number;
+}
+
+const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+/**
+ * Evalúa si las cuentas divididas cubren realmente el 100% del pedido.
+ * - En `by_amount`, los ítems quedan con `split_id = null` por diseño: basta que todas
+ *   las cuentas estén pagadas y su suma cubra `baseAmount` (tolerancia S/ 0.05).
+ * - En `by_item`, además de tener todas las cuentas pagadas, NO deben quedar ítems
+ *   facturables sin asignar (`split_id IS NULL && !isCourtesy && totalPrice > 0`) y la
+ *   suma pagada debe cubrir el total de ítems facturables.
+ */
+export function evaluateSplitsCompletion(input: {
+  splits: SplitCompletionSplit[];
+  items: SplitCompletionItem[];
+  baseAmount: number;
+}): SplitCompletionResult {
+  const { splits, items } = input;
+  const baseAmount = Math.max(0, r2(Number(input.baseAmount ?? 0)));
+
+  const unassignedBillableItems = items.filter(
+    (i) => i.splitId == null && !i.isCourtesy && Number(i.totalPrice ?? 0) > 0,
+  );
+  const billableItemsTotal = r2(
+    items
+      .filter((i) => !i.isCourtesy)
+      .reduce((sum, i) => sum + Math.max(0, Number(i.totalPrice ?? 0)), 0),
+  );
+
+  if (splits.length === 0) {
+    return {
+      status: 'unpaid',
+      isFullyPaid: false,
+      paidTotal: 0,
+      targetTotal: baseAmount,
+      remainingAmount: baseAmount,
+      unassignedBillableCount: unassignedBillableItems.length,
+    };
+  }
+
+  const paidTotal = r2(
+    splits
+      .filter((s) => s.paymentStatus === 'paid')
+      .reduce((sum, s) => sum + Math.max(0, Number(s.total ?? 0)), 0),
+  );
+  const everySplitPaid = splits.every((s) => s.paymentStatus === 'paid');
+  const somePaid = splits.some((s) => s.paymentStatus === 'paid');
+  const hasAmountSplits = splits.some((s) => s.splitType === 'by_amount');
+
+  const targetTotal = hasAmountSplits
+    ? baseAmount
+    : (billableItemsTotal > 0 ? billableItemsTotal : baseAmount);
+  const coversTotal = targetTotal <= 0 ? everySplitPaid : paidTotal + 0.05 >= targetTotal;
+  const isFullyPaid = hasAmountSplits
+    ? everySplitPaid && coversTotal
+    : everySplitPaid && unassignedBillableItems.length === 0 && coversTotal;
+
+  const status: 'unpaid' | 'paid' | 'review_pending' = isFullyPaid
+    ? 'paid'
+    : somePaid
+      ? 'review_pending'
+      : 'unpaid';
+
+  return {
+    status,
+    isFullyPaid,
+    paidTotal,
+    targetTotal,
+    remainingAmount: Math.max(0, r2(targetTotal - paidTotal)),
+    unassignedBillableCount: unassignedBillableItems.length,
+  };
+}
+
 // ── Create split ───────────────────────────────────────────────────────────────
 
 export async function createSplit(input: CreateSplitInput) {
@@ -101,6 +193,33 @@ export async function createSplit(input: CreateSplitInput) {
   await assertOrderEditable(db, input.orderId);
 
   const splitType = input.splitType ?? 'by_item';
+  const existingSplits = await db
+    .select({ splitType: orderSplits.splitType, total: orderSplits.total })
+    .from(orderSplits)
+    .where(eq(orderSplits.orderId, input.orderId));
+
+  if (existingSplits.some((s) => (s.splitType ?? 'by_item') !== splitType)) {
+    throw new Error('No se pueden mezclar cuentas por monto y cuentas por productos en el mismo pedido');
+  }
+
+  if (splitType === 'by_amount') {
+    const amountNum = Number(input.amount ?? 0);
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      throw new Error('El monto de la cuenta debe ser mayor a S/ 0.00');
+    }
+    const [order] = await db
+      .select({ subtotal: orders.subtotal, deliveryFee: orders.deliveryFee })
+      .from(orders)
+      .where(eq(orders.id, input.orderId));
+    const baseTotal = r2(Number(order?.subtotal ?? 0) + Number(order?.deliveryFee ?? 0));
+    const existingSum = r2(existingSplits.reduce((sum, s) => sum + Number(s.total ?? 0), 0));
+    if (existingSum + amountNum > baseTotal + 0.05) {
+      throw new Error(
+        `El monto ingresado (S/ ${amountNum.toFixed(2)}) excede el saldo disponible del pedido (S/ ${Math.max(0, r2(baseTotal - existingSum)).toFixed(2)})`,
+      );
+    }
+  }
+
   const customConcept = input.customConcept?.trim() || 'Por consumo de alimentos y bebidas';
   const subtotal = input.amount ? Number(input.amount).toFixed(2) : '0.00';
 
@@ -335,7 +454,9 @@ export async function assignItems(orderId: string, input: AssignItemsInput) {
 export async function syncOrderPaymentStatus(db: ReturnType<typeof getTenantDb>, orderId: string) {
   const splits = await db
     .select({
+      splitType: orderSplits.splitType,
       paymentStatus: orderSplits.paymentStatus,
+      total: orderSplits.total,
       retentionAmount: orderSplits.retentionAmount,
       tipAmount: orderSplits.tipAmount,
       paymentMethod: orderSplits.paymentMethod,
@@ -364,14 +485,6 @@ export async function syncOrderPaymentStatus(db: ReturnType<typeof getTenantDb>,
     return;
   }
 
-  const allPaid  = splits.every((s) => s.paymentStatus === 'paid');
-  const somePaid = splits.some((s)  => s.paymentStatus === 'paid');
-
-  const newStatus: 'unpaid' | 'paid' | 'review_pending' =
-    allPaid  ? 'paid'           :
-    somePaid ? 'review_pending' :
-               'unpaid';
-
   const [order] = await db
     .select({
       subtotal: orders.subtotal,
@@ -383,16 +496,32 @@ export async function syncOrderPaymentStatus(db: ReturnType<typeof getTenantDb>,
     .from(orders)
     .where(eq(orders.id, orderId));
 
+  const activeItems = await db
+    .select({
+      splitId: orderItems.splitId,
+      isCourtesy: orderItems.isCourtesy,
+      totalPrice: orderItems.totalPrice,
+    })
+    .from(orderItems)
+    .where(and(eq(orderItems.orderId, orderId), isNull(orderItems.deletedAt)));
+
   const baseAmount = Number(order?.subtotal ?? 0) + Number(order?.deliveryFee ?? 0);
+  const completion = evaluateSplitsCompletion({
+    splits,
+    items: activeItems,
+    baseAmount,
+  });
+  const newStatus = completion.status;
+
   const retentionAmount = splits.reduce((sum, split) => sum + Number(split.retentionAmount ?? 0), 0);
   const totalTip = splits.reduce((sum, split) => sum + Number(split.tipAmount ?? 0), 0);
   // La retención acumulada de las cuentas queda informativa en `retentionAmount`;
   // el total del pedido nunca la incluye (el cliente no la paga).
   const total = baseAmount;
 
-  // Misma regla que el cobro completo (updateOrderPaymentStatus): cuando TODOS los
-  // splits quedan pagados, el pedido se cierra. No se pisa un anulado ni se reescribe
-  // uno ya cerrado.
+  // Misma regla que el cobro completo (updateOrderPaymentStatus): solo cuando el 100%
+  // del pedido (todas las cuentas y sin ítems facturables sin asignar) queda pagado,
+  // el pedido se cierra. No se pisa un anulado ni se reescribe uno ya cerrado.
   const shouldComplete =
     newStatus === 'paid' &&
     order?.paymentStatus !== 'paid' &&
@@ -436,14 +565,30 @@ export async function updateSplitPayment(splitId: number, orderId: string, input
 
   if (!split) throw new Error('Cuenta no encontrada');
 
-  // Al cobrar, validar el turno ANTES de tocar la cuenta: si no hay turno válido (o es de otra
-  // sucursal), la cuenta no debe quedar pagada sin su ingreso en caja.
+  // Al cobrar, validar monto > 0 y turno abierto ANTES de tocar la cuenta: si no hay turno
+  // válido (o es de otra sucursal), la cuenta no debe quedar pagada sin su ingreso en caja.
   let cajeraSessionId: number | null = null;
   if (input.paymentStatus === 'paid') {
+    if (Number(split.total ?? 0) <= 0) {
+      throw new Error('Esta cuenta tiene monto S/ 0.00. Asigna productos antes de cobrarla.');
+    }
     const [splitOrder] = await db.select({ branchId: orders.branchId }).from(orders).where(eq(orders.id, orderId)).limit(1);
     const cajeraSession = await getActiveSessionForUserInBranch(actor?.userId, splitOrder?.branchId);
     if (!cajeraSession) throw new Error('Necesitas un turno de caja abierto para cobrar esta cuenta');
     cajeraSessionId = cajeraSession.id;
+  } else if (input.paymentStatus === 'unpaid' && split.paymentStatus === 'paid') {
+    // No permitir desmarcar el pago si la cuenta ya tiene un comprobante activo: debe anularse primero.
+    const { billingDocuments } = await import('../../../../../db/tenant/schema');
+    const [activeDoc] = await db
+      .select({ id: billingDocuments.id, documentNumber: billingDocuments.documentNumber })
+      .from(billingDocuments)
+      .where(and(eq(billingDocuments.splitId, splitId), sql`${billingDocuments.status} != 'voided'`))
+      .limit(1);
+    if (activeDoc) {
+      throw new Error(
+        `Esta cuenta ya tiene el comprobante ${activeDoc.documentNumber} emitido. Anula el comprobante primero para desmarcar el pago.`,
+      );
+    }
   }
 
   const baseAmount = Number(split.subtotal ?? 0);
@@ -534,6 +679,10 @@ export async function deleteSplit(splitId: number, orderId: string) {
     .where(and(eq(orderSplits.id, splitId), eq(orderSplits.orderId, orderId)));
 
   if (!split) throw new Error('Cuenta no encontrada');
+
+  if (split.paymentStatus === 'paid') {
+    throw new Error('No se puede eliminar una cuenta que ya fue cobrada');
+  }
 
   // Block deletion if split has an active billing document
   const { billingDocuments } = await import('../../../../../db/tenant/schema');

@@ -33,7 +33,8 @@ export const createSplitController = async (c: Context) => {
     return c.json({ success: true, data: split }, 201);
   } catch (error: any) {
     const status = error.message?.includes('no encontrado') ? 404
-      : error.message?.includes('cancelado') || error.message?.includes('completado') ? 422
+      : error.message?.includes('cancelado') || error.message?.includes('completado')
+        || error.message?.includes('mezclar') || error.message?.includes('monto') || error.message?.includes('excede') ? 422
       : 500;
     return c.json({ success: false, message: safeMessage(error, 'Error al crear cuenta') }, status as any);
   }
@@ -50,7 +51,9 @@ export const updateSplitLabelController = async (c: Context) => {
     const split = await splitsService.updateSplitLabel(splitId, orderId, label);
     return c.json({ success: true, data: split });
   } catch (error: any) {
-    const status = error.message?.includes('no encontrada') ? 404 : 500;
+    const status = error.message?.includes('no encontrada') ? 404
+      : error.message?.includes('monto') || error.message?.includes('turno de caja') || error.message?.includes('comprobante') ? 422
+      : 500;
     return c.json({ success: false, message: safeMessage(error, 'Error al actualizar cuenta') }, status as any);
   }
 };
@@ -136,7 +139,9 @@ export const updateSplitPaymentController = async (c: Context) => {
     }, getAuditActor(c));
     return c.json({ success: true, data: split });
   } catch (error: any) {
-    const status = error.message?.includes('no encontrada') ? 404 : 500;
+    const status = error.message?.includes('no encontrada') ? 404
+      : error.message?.includes('monto') || error.message?.includes('turno de caja') || error.message?.includes('comprobante') ? 422
+      : 500;
     return c.json({ success: false, message: safeMessage(error, 'Error al actualizar pago') }, status as any);
   }
 };
@@ -175,7 +180,7 @@ export const deleteSplitController = async (c: Context) => {
     return c.json({ success: true });
   } catch (error: any) {
     const status = error.message?.includes('no encontrada') ? 404
-      : error.message?.includes('comprobante') ? 422
+      : error.message?.includes('comprobante') || error.message?.includes('cobrada') ? 422
       : 500;
     return c.json({ success: false, message: safeMessage(error, 'Error al eliminar cuenta') }, status as any);
   }

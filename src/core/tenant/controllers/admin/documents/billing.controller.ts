@@ -226,7 +226,7 @@ export const preflightDocumentController = async (c: Context) => {
               || error.message?.includes('serie configurada') || error.message?.includes('Serie no encontrada')
               || error.message?.includes('Tipo de documento') || error.message?.includes('formato inválido')
               || error.message?.includes('debe tener') || error.message?.includes('debe empezar con')
-              || error.message?.includes('pago pendiente')
+              || error.message?.includes('pago pendiente') || error.message?.includes('cuentas divididas')
               || error.message?.includes('productos válidos') || error.message?.includes('cortesía')
               || error.message?.includes('Facturación electrónica no configurada')
               || error.message?.includes('cancelado') || error.message?.includes('es de tipo') ? 422 :
