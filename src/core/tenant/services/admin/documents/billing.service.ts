@@ -681,6 +681,164 @@ export async function previewDocument(
   };
 }
 
+// ── Preflight (validación pre-cobro sin consumir correlativo ni exigir paid) ───
+
+export interface PreflightDocumentInput {
+  orderId: string;
+  splitId?: number | null;
+  documentType: 'factura' | 'boleta' | 'nota_de_venta';
+  buyerDocType?: string | null;
+  buyerDocNumber?: string | null;
+  buyerName?: string | null;
+  buyerAddress?: string | null;
+  buyerEmail?: string | null;
+  userId?: number;
+  paymentPending?: boolean;
+  paymentPendingNote?: string | null;
+  paymentPendingCustomerId?: number | null;
+}
+
+export async function preflightDocument(input: PreflightDocumentInput) {
+  const db = getTenantDb();
+
+  const [order] = await db.select().from(orders).where(eq(orders.id, input.orderId));
+  if (!order) throw new Error('Pedido no encontrado');
+  if (order.status === 'cancelled') throw new Error('No se puede facturar un pedido cancelado');
+
+  if (input.splitId != null) {
+    const [split] = await db
+      .select({ id: orderSplits.id, total: orderSplits.total })
+      .from(orderSplits)
+      .where(and(eq(orderSplits.id, input.splitId), eq(orderSplits.orderId, input.orderId)));
+    if (!split) throw new Error('Cuenta no encontrada');
+  } else {
+    const [existingSplit] = await db
+      .select({ id: orderSplits.id })
+      .from(orderSplits)
+      .where(eq(orderSplits.orderId, input.orderId))
+      .limit(1);
+    if (existingSplit) {
+      throw new Error('El pedido tiene cuentas divididas; el comprobante debe emitirse por cada cuenta.');
+    }
+  }
+
+  // Pago pendiente: mismas reglas que createDocument
+  const paymentPending = input.paymentPending === true;
+  if (paymentPending) {
+    if (input.splitId != null) {
+      throw new Error('El pago pendiente solo aplica al pedido completo, no a cuentas divididas');
+    }
+    const [branchCfg] = await db
+      .select({
+        allowPendingPayment: branches.allowPendingPayment,
+        requiresCustomer: branches.pendingPaymentRequiresCustomer,
+      })
+      .from(branches)
+      .where(eq(branches.id, order.branchId));
+    if (!branchCfg?.allowPendingPayment) {
+      throw new Error('La sucursal no tiene activadas las ventas con pago pendiente');
+    }
+    let pendingCustomerId: number | null = null;
+    if (input.paymentPendingCustomerId != null && Number(input.paymentPendingCustomerId) !== order.customerId) {
+      const [customer] = await db
+        .select({ id: customers.id, status: customers.status })
+        .from(customers)
+        .where(eq(customers.id, Number(input.paymentPendingCustomerId)));
+      if (!customer) throw new Error('El cliente elegido para el pago pendiente no existe');
+      if (customer.status !== 'active') throw new Error('El cliente elegido para el pago pendiente está inactivo');
+      pendingCustomerId = customer.id;
+    }
+    if (branchCfg.requiresCustomer && pendingCustomerId == null && order.customerId == null) {
+      throw new Error('Selecciona el cliente que debe la venta: la sucursal exige un cliente para el pago pendiente');
+    }
+  }
+
+  // Verificar documento activo existente para evitar duplicados
+  const existingDocWhere = input.splitId != null
+    ? and(
+        eq(billingDocuments.orderId, input.orderId),
+        eq(billingDocuments.splitId, input.splitId),
+        sql`${billingDocuments.status} != 'voided'`,
+      )
+    : and(
+        eq(billingDocuments.orderId, input.orderId),
+        isNull(billingDocuments.splitId),
+        sql`${billingDocuments.status} != 'voided'`,
+        sql`${billingDocuments.documentType} <> 'cortesia'`,
+      );
+
+  const existingDoc = await db
+    .select({ id: billingDocuments.id })
+    .from(billingDocuments)
+    .where(existingDocWhere)
+    .limit(1);
+
+  if (existingDoc.length) {
+    throw new Error(
+      input.splitId != null
+        ? 'Esta cuenta ya tiene un documento de venta activo'
+        : 'El pedido ya tiene un documento de venta activo',
+    );
+  }
+
+  if (input.documentType === 'factura' && !input.buyerName?.trim()) {
+    throw new Error('La factura requiere razón social del comprador');
+  }
+  await validateBuyerDocument(
+    order.branchId,
+    input.documentType,
+    input.buyerDocType ?? undefined,
+    input.buyerDocNumber ?? undefined,
+  );
+
+  // Resolver la serie de la caja del turno abierto y validar serie electrónica + config Facturador
+  const resolvedSeries = await resolveActiveSeriesOrThrow(order.branchId, input.documentType, input.userId);
+  const [series] = await db
+    .select()
+    .from(cashRegisterDocumentSeries)
+    .where(eq(cashRegisterDocumentSeries.id, resolvedSeries.id));
+  if (!series || !series.isActive) throw new Error('Serie no encontrada o inactiva');
+
+  const docType = series.receiptTypeCode ? documentTypeFromReceiptCode(series.receiptTypeCode) : 'nota_de_venta';
+  if (docType !== input.documentType) {
+    throw new Error(`La serie '${series.series}' es de tipo '${docType}', no '${input.documentType}'`);
+  }
+
+  if (series.isActiveFacturacion && (input.documentType === 'factura' || input.documentType === 'boleta')) {
+    validateElectronicSeries(input.documentType, series.series);
+    // Consulta local a BD: valida que la sucursal tenga empresaId + RUC configurados sin llamar a SUNAT.
+    await resolveFacturadorConfig(db, order.branchId);
+  }
+
+  // Verificar que existan ítems (o monto en split by_amount) facturables
+  const ois = input.splitId != null
+    ? await db.select().from(orderItems).where(and(eq(orderItems.orderId, input.orderId), eq(orderItems.splitId, input.splitId), isNull(orderItems.deletedAt)))
+    : await db.select().from(orderItems).where(and(eq(orderItems.orderId, input.orderId), isNull(orderItems.splitId), isNull(orderItems.deletedAt)));
+
+  const billableItems = ois.filter((oi) => !oi.isCourtesy);
+  if (billableItems.length === 0 && ois.length > 0 && ois.every((oi) => oi.isCourtesy)) {
+    throw new Error('Todos los productos son cortesía: regístralo con la opción Cortesía del cobro');
+  }
+
+  let hasBillableAmountSplit = false;
+  if (billableItems.length === 0 && input.splitId != null) {
+    const [split] = await db.select({ total: orderSplits.total }).from(orderSplits).where(eq(orderSplits.id, input.splitId));
+    hasBillableAmountSplit = Boolean(split && toNum(split.total) > 0);
+  }
+
+  if (billableItems.length === 0 && !hasBillableAmountSplit) {
+    throw new Error('El pedido no tiene productos válidos para emitir un comprobante (o todos fueron anulados)');
+  }
+
+  return {
+    ok: true,
+    series: series.series,
+    documentType: input.documentType,
+    isActiveFacturacion: series.isActiveFacturacion,
+    nextDocumentNumber: `${series.series}-${padSequential(series.lastSequential + 1)}`,
+  };
+}
+
 // ── Create document ────────────────────────────────────────────────────────────
 
 export async function createDocument(input: CreateDocumentInput) {
