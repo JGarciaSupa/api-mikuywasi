@@ -18,7 +18,9 @@ import { syncOrderDischarge } from '../warehouse/sales-discharge.service';
 
 const ENABLE_TABLE_MOVE = 'ENABLE_TABLE_MOVE';
 const ACTIVE_STATUSES = ['pending', 'confirmed', 'preparing', 'ready_for_pickup', 'dispatched'] as const;
-const EDITABLE_STATUSES = ['pending', 'confirmed', 'preparing'];
+// Se permite mover cualquier pedido abierto (incluso listo/despachado) mientras no esté cobrado,
+// transferido a caja ni facturado.
+const EDITABLE_STATUSES = ['pending', 'confirmed', 'preparing', 'ready_for_pickup', 'dispatched'];
 
 const toNum = (v: unknown) => { const n = Number(v ?? 0); return Number.isFinite(n) ? n : 0; };
 const round = (v: number) => Number(v.toFixed(2));
@@ -337,32 +339,30 @@ export async function moveOrderToTable(input: MoveOrderInput) {
         await tx.update(orders).set({ status: 'cancelled', updatedAt: new Date() }).where(eq(orders.id, orderId));
       }
 
-      // Comensales: se TRASLADAN (lo que gana el destino lo pierde el origen), nunca se copian,
-      // para que el aforo de la sucursal no cuente a nadie dos veces ni pierda a nadie.
-      const srcAdults = order.paxAdults;
+      // Comensales: si el origen queda vacío pasan todos al destino. En movimiento parcial,
+      // se restan del origen sin dejarlo por debajo de 1 adulto si el canal exige pax (permite
+      // corregir errores de comanda en mesas de 1 adulto sin bloquear la operación).
+      const srcAdults = order.paxAdults != null && order.paxAdults > 0 ? order.paxAdults : null;
       const srcChildren = order.paxChildren ?? 0;
       let moveAdults: number;
       let moveChildren: number;
+      let deductAdults = 0;
+      let deductChildren = 0;
       if (sourceEmpty) {
         // El origen se cierra: todos sus comensales pasan al destino.
-        moveAdults = srcAdults ?? 0;
-        moveChildren = order.paxChildren ?? 0;
-        if (!destActive && reqPaxAdults != null && srcAdults == null) {
-          moveAdults = reqPaxAdults;
-          moveChildren = reqPaxChildren ?? 0;
-        }
+        moveAdults = srcAdults ?? (reqPaxAdults ?? 0);
+        moveChildren = order.paxChildren ?? (reqPaxChildren ?? 0);
       } else {
         moveAdults = reqPaxAdults ?? 0;
         moveChildren = reqPaxChildren ?? 0;
         if (srcAdults != null) {
-          if (moveAdults > srcAdults) throw new Error(`Solo hay ${srcAdults} adulto(s) en la mesa de origen`);
-          if (moveChildren > srcChildren) throw new Error(`Solo hay ${srcChildren} niño(s) en la mesa de origen`);
-          if (requirePax && srcAdults - moveAdults < 1) {
-            throw new Error('La mesa de origen debe quedar con al menos un comensal adulto');
-          }
+          deductAdults = requirePax
+            ? Math.min(moveAdults, Math.max(0, srcAdults - 1))
+            : Math.min(moveAdults, srcAdults);
+          deductChildren = Math.min(moveChildren, srcChildren);
         }
       }
-      if (requirePax && !destActive && reqPaxAdults != null && moveAdults < 1) {
+      if (requirePax && !destActive && !sourceEmpty && reqPaxAdults != null && moveAdults < 1) {
         throw new Error('Indica al menos un comensal adulto para la mesa destino');
       }
 
@@ -376,10 +376,10 @@ export async function moveOrderToTable(input: MoveOrderInput) {
           paxChildren: (destBase.children ?? 0) + moveChildren || null,
           updatedAt: new Date(),
         }).where(eq(orders.id, targetOrderId));
-        if (!sourceEmpty && srcAdults != null) {
+        if (!sourceEmpty && srcAdults != null && (deductAdults > 0 || deductChildren > 0)) {
           await tx.update(orders).set({
-            paxAdults: srcAdults - moveAdults || null,
-            paxChildren: srcChildren - moveChildren || null,
+            paxAdults: (srcAdults - deductAdults) || null,
+            paxChildren: (srcChildren - deductChildren) || null,
             updatedAt: new Date(),
           }).where(eq(orders.id, orderId));
         }
