@@ -199,3 +199,5 @@ Los importes van como número con dos decimales. En una nota de crédito, `refDa
   - Datos de comprador y reglas de pago pendiente (si `paymentPending = true`, requiere `facturacion.pago_pendiente`).
   - Turno de caja abierto, serie activa asignada, formato de serie electrónica SUNAT (`validateElectronicSeries`) y configuración local del emisor/Facturador (`resolveFacturadorConfig`) cuando `isActiveFacturacion = true`.
   - Si alguna regla falla responde `422`/`409`/`404`, permitiendo al POS frenar antes de marcar el pedido o cuenta como pagado.
+- `POST /billing/documents` rechaza (`422`) la emisión de un comprobante de pedido completo (`splitId == null`) cuando el pedido tiene cuentas divididas (`order_splits`), y `PATCH /orders/:id/payment-status` / `PATCH /waiter/orders/:id/payment-status` bloquean (`422`) el cobro completo de pedidos divididos.
+- `syncOrderPaymentStatus` solo cierra el pedido (`paid` + `completed` + mesa `dirty`) cuando todas las cuentas están pagadas, la suma cubre el total (tolerancia `0.05`) y, en modo `by_item`, no quedan ítems facturables sin asignar. Mientras quede saldo o ítems sin asignar, el pedido permanece en `review_pending`.

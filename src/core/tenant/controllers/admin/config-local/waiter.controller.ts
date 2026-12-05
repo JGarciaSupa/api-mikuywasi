@@ -381,6 +381,10 @@ export const updateWaiterOrderPaymentStatusController = async (c: Context) => {
     }
     return c.json({ success: true, data: updated });
   } catch (error: any) {
-    return c.json({ success: false, message: safeMessage(error, 'Error al actualizar estado de pago') }, 500);
+    const status =
+      error.message?.includes('no encontrado') ? 404
+        : error.message?.includes('cuentas divididas') || error.message?.includes('turno de caja') || error.message?.includes('transferir') ? 422
+        : 500;
+    return c.json({ success: false, message: safeMessage(error, 'Error al actualizar estado de pago') }, status as any);
   }
 };

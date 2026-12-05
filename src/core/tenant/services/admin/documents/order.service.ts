@@ -545,6 +545,18 @@ export const updateOrderPaymentStatus = async (
 
   const wasPaid = order.paymentStatus === 'paid';
 
+  // Guarda: impedir cobro completo si el pedido tiene cuentas divididas activas.
+  if (!wasPaid && paymentStatus === 'paid') {
+    const [existingSplit] = await db
+      .select({ id: orderSplits.id })
+      .from(orderSplits)
+      .where(eq(orderSplits.orderId, id))
+      .limit(1);
+    if (existingSplit) {
+      throw new Error('Este pedido tiene cuentas divididas. Cobra cada cuenta desde Dividir Cuenta o deshaz la división primero.');
+    }
+  }
+
   const nextRetentionPercentage = paymentStatus === 'paid'
     ? roundMoney(retentionPercentage ?? toNum(order.retentionPercentage))
     : 0;
