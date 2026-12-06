@@ -2195,12 +2195,22 @@ export async function voidDocument(
     console.error('Error al revertir ingreso de caja al anular comprobante:', err);
   }
 
-  // 3. Destino del pedido: Cancelar O Revivir
+  // 3. Destino del pedido: Anular O Revivir
   if (cancelOrder) {
     const { updateOrderStatus } = await import('../documents/order.service');
     await updateOrderStatus(doc.orderId, 'cancelled');
-    // Misma trazabilidad que la anulación de pedido del POS: motivo, quién y cuándo
+    // Misma trazabilidad que la anulación de pedido del POS: motivo, quién y cuándo.
+    // También se limpia el estado de cobro (el ingreso de caja y order_payments ya fueron revertidos).
     await db.update(orders).set({
+      ...(doc.splitId == null ? {
+        paymentStatus: 'unpaid' as const,
+        paymentMethod: null,
+        paymentMethodId: null,
+        collectedSessionId: null,
+        retentionPercentage: '0.00',
+        retentionAmount: '0.00',
+        tipAmount: '0.00',
+      } : {}),
       motivo: reason.trim().slice(0, 200),
       deletedDate: new Date(),
       deletedById: actor?.userId ?? null,

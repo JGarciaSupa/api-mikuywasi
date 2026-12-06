@@ -449,6 +449,15 @@ export async function cancelOrder(orderId: string, actor?: AuditActor, opts: Del
     .update(orders)
     .set({
       status: 'cancelled',
+      ...(order.paymentStatus !== 'unpaid' ? {
+        paymentStatus: 'unpaid' as const,
+        paymentMethod: null,
+        paymentMethodId: null,
+        collectedSessionId: null,
+        retentionPercentage: '0.00',
+        retentionAmount: '0.00',
+        tipAmount: '0.00',
+      } : {}),
       motivo: gate.motivo,
       reasonId: gate.reasonId,
       deletedDate: new Date(),
