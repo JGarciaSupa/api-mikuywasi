@@ -24,6 +24,8 @@ import {
   checkVoidStatusController,
   retryVoidSunatController,
   retryDocumentController,
+  consultSunatController,
+  reconcilePendingController,
   markDocumentCollectedController,
   correctAndRetryController,
   getDocumentPdfController,
@@ -66,6 +68,7 @@ routes.post('/certificate/convert', convertCertificateController);
 
 // Documents
 routes.get('/documents/available-types', getAvailableDocumentTypesController);
+routes.post('/documents/reconcile-pending', requirePermission('facturacion', 'facturacion.emitir'), reconcilePendingController);
 routes.get('/documents', listDocumentsController);
 routes.get('/documents/:id', getDocumentController);
 routes.get('/documents/:id/related', getRelatedDocumentsController);
@@ -79,6 +82,7 @@ routes.post('/documents/:id/void-status', checkVoidStatusController);
 routes.post('/documents/:id/void-retry', retryVoidSunatController);
 routes.post('/documents/:id/void', voidDocumentController);
 routes.post('/documents/:id/retry', requirePermission('facturacion', 'facturacion.emitir'), retryDocumentController);
+routes.post('/documents/:id/consult-sunat', requirePermission('facturacion', 'facturacion.emitir'), consultSunatController);
 routes.patch('/documents/:id/collected', markDocumentCollectedController);
 routes.get('/documents/:id/diagnose', diagnoseDocumentController);
 routes.post('/documents/:id/credit-note', createNotaCreditoDirectaController);

@@ -27,6 +27,9 @@ export interface FacturadorEmpresaInput {
   logo?: string;              // Base64
   client_id?: string;
   client_secret?: string;
+  // Credenciales separadas para API REST de Consulta de Validez CPE (Boletas 03 en Producción)
+  validez_client_id?: string;
+  validez_client_secret?: string;
   // Domicilio fiscal para el XML (cac:RegistrationAddress). Sin ellos el facturador usa Lima por defecto.
   ubigeo?: string;            // 6 dígitos INEI
   departamento?: string;
@@ -48,6 +51,8 @@ export interface FacturadorEmpresaRow {
   plan: string | null;
   environment: string;
   clientId: string | null;
+  validezClientId?: string | null;
+  hasValidezCredentials?: boolean;
   hasCertificate: boolean;
   hasLogo: boolean;
   solUsername?: string;
@@ -736,4 +741,48 @@ export async function convertirCertificado(
     cert_pass: password,
     base64: true,
   });
+}
+
+// ── SUNAT status / CDR consultation (Producción) ───────────────────────────────
+
+export interface ConsultarSunatPayload {
+  ruc: string;
+  tipo_doc: '01' | '03' | '07' | '08';
+  serie: string;
+  correlativo: string;
+  fecha_emision?: string;
+  monto_total?: number;
+  voucher_id?: number | null;
+}
+
+export interface ConsultarSunatResponse {
+  supported: boolean;
+  reconciled: boolean;
+  existsInSunat: boolean | null;
+  mismatchOrRejected: boolean;
+  status: 'ACEPTADO' | 'RECHAZADO' | null;
+  code: string | null;
+  message: string | null;
+  voucherId: number | null;
+  hash: string | null;
+  xmlFilename: string | null;
+  hasXml: boolean;
+  hasCdr: boolean;
+}
+
+/**
+ * Consulta directa en SUNAT Producción:
+ * - 01/07/08: ConsultCdrService::getStatusCdr (SOAP + Clave SOL, recupera CDR ZIP)
+ * - 03: API REST Validez CPE (OAuth2, valida fecha + monto)
+ * En Beta responde cleanly `{ supported: false }`.
+ */
+export async function consultarComprobanteSunat(
+  payload: ConsultarSunatPayload,
+): Promise<ConsultarSunatResponse> {
+  const res = await request<{ success: boolean; data: ConsultarSunatResponse }>(
+    'POST',
+    '/api/v1/comprobantes/consultar-sunat',
+    payload,
+  );
+  return res.data;
 }
