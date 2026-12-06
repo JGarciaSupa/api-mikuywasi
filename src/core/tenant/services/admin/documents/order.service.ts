@@ -535,11 +535,13 @@ export const updateOrderStatus = async (id: string, status: string) => {
     }
   }
 
+  const now = new Date();
   const [updated] = await db
     .update(orders)
     .set({
       status: status as any,
-      updatedAt: new Date()
+      ...(status === 'completed' ? { completedAt: now } : {}),
+      updatedAt: now
     })
     .where(and(eq(orders.id, id)))
     .returning();
@@ -690,11 +692,12 @@ export const updateOrderPaymentStatus = async (
     ? roundMoney(tipAmount !== undefined ? tipAmount : (sumPaymentsTip > 0 ? sumPaymentsTip : toNum(order.tipAmount)))
     : 0;
 
+  const now = new Date();
   const [updated] = await db
     .update(orders)
     .set({
       paymentStatus: paymentStatus as any,
-      ...(shouldComplete ? { status: 'completed' as const } : {}),
+      ...(shouldComplete ? { status: 'completed' as const, completedAt: now } : {}),
       ...(paymentMethod !== undefined || paymentMethodId !== undefined
         ? { paymentMethod: paymentMethod ?? null, paymentMethodId: resolvedMethodId }
         : {}),
@@ -703,7 +706,7 @@ export const updateOrderPaymentStatus = async (
       retentionAmount: retentionAmount.toFixed(2),
       tipAmount: nextTipAmount.toFixed(2),
       total: total.toFixed(2),
-      updatedAt: new Date()
+      updatedAt: now
     })
     .where(and(eq(orders.id, id)))
     .returning();

@@ -3,6 +3,7 @@ import {
   markOrderItemsDispatchedController,
 } from '../../../../controllers/admin/documents/order-dispatch.controller';
 import { getOrderVoidTicketController } from '../../../../controllers/admin/documents/order-void-ticket.controller';
+import { logOrderPrebillPrintController } from '../../../../controllers/admin/documents/order-prebill.controller';
 import {
   getComandaReprintPreviewController,
   requestComandaReprintController,
@@ -79,6 +80,7 @@ routes.get('/reports/export', getOrdersReportExportController);
 routes.get('/:id/dispatch-payload', getOrderDispatchPayloadController);
 routes.post('/:id/mark-dispatched', markOrderItemsDispatchedController);
 routes.get('/:id/void-ticket', getOrderVoidTicketController);
+routes.post('/:id/prebill-log', logOrderPrebillPrintController);
 
 // Reimpresión autorizada de comandas (solo papel; sin efecto en inventario ni KDS)
 routes.get('/:id/reprint-preview', getComandaReprintPreviewController);

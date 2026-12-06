@@ -167,7 +167,7 @@ async function syncDischargeSafe(orderId: string) {
   }
 }
 
-export async function editOrderItem(orderId: string, input: EditOrderItemInput) {
+export async function editOrderItem(orderId: string, input: EditOrderItemInput, actor?: AuditActor) {
   const db = getTenantDb();
 
   const [order] = await db.select().from(orders).where(eq(orders.id, orderId));
@@ -247,7 +247,21 @@ export async function editOrderItem(orderId: string, input: EditOrderItemInput) 
       const [oi] = await db.select().from(orderItems).where(eq(orderItems.id, input.orderItemId));
       if (!oi || oi.orderId !== orderId) throw new Error('Item no encontrado en el pedido');
 
-      await db.delete(orderItems).where(eq(orderItems.id, input.orderItemId));
+      // Soft-delete + registro auditable pre/post cocina (conserva trazabilidad en orders_items_deleted)
+      await db.update(orderItems).set({ deletedAt: new Date() }).where(eq(orderItems.id, input.orderItemId));
+      await db.insert(ordersItemsDeleted).values({
+        branchId: order.branchId,
+        orderId,
+        orderItemId: oi.id,
+        quantity: oi.quantity,
+        wasSentToKitchen: oi.sentToKitchen,
+        productNameSnapshot: oi.productName,
+        unitPriceSnapshot: oi.unitPrice,
+        motivo: oi.sentToKitchen ? 'Eliminado tras envío a cocina' : 'Eliminado antes de enviar a cocina',
+        deletedById: actor?.userId ?? null,
+        authorizedById: null,
+      });
+
       if (oi.productId) await adjustProductStock(db, oi.productId, oi.quantity);
       await recalcOrderTotals(db, orderId);
       if (oi.splitId) await recalcSplitTotals(db, oi.splitId);
@@ -545,9 +559,13 @@ export async function annulOrderItem(
   }
 
   await db.insert(ordersItemsDeleted).values({
+    branchId: order.branchId,
     orderId,
     orderItemId,
     quantity: annulQty,
+    wasSentToKitchen: oi.sentToKitchen,
+    productNameSnapshot: oi.productName,
+    unitPriceSnapshot: oi.unitPrice,
     reasonId: gate.reasonId,
     motivo: gate.motivo,
     deletedById: actor?.userId ?? null,

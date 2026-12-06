@@ -205,21 +205,42 @@ export async function markOrderItemsDispatched(orderId: string, itemIds: number[
 
   const now = new Date();
 
-  await db
-    .update(orderItems)
-    .set({
-      sentToKitchen: true,
-      printedAt: now,
-    })
-    .where(
-      and(
-        eq(orderItems.orderId, orderId),
-        inArray(orderItems.id, itemIds),
-      )
-    );
+  const [currentOrder] = await db
+    .select({ status: orders.status, branchId: orders.branchId })
+    .from(orders)
+    .where(eq(orders.id, orderId));
+
+  // Congelar kitchen_station_id por ítem al despachar a cocina para reportes KDS inmutables
+  const targetItems = await db
+    .select({ id: orderItems.id, productId: orderItems.productId, kitchenStationId: orderItems.kitchenStationId })
+    .from(orderItems)
+    .where(and(eq(orderItems.orderId, orderId), inArray(orderItems.id, itemIds)));
+
+  let stationsByProduct = new Map<number, number[]>();
+  if (currentOrder?.branchId) {
+    const productIds = [...new Set(targetItems.map((i) => i.productId).filter((id): id is number => id != null))];
+    if (productIds.length > 0) {
+      stationsByProduct = await resolveEffectiveStations(db, productIds, currentOrder.branchId);
+    }
+  }
+
+  for (const item of targetItems) {
+    const resolvedStationId =
+      item.kitchenStationId ??
+      (item.productId ? (stationsByProduct.get(item.productId)?.[0] ?? null) : null);
+
+    await db
+      .update(orderItems)
+      .set({
+        sentToKitchen: true,
+        sentToKitchenAt: now,
+        printedAt: now,
+        ...(resolvedStationId != null ? { kitchenStationId: resolvedStationId } : {}),
+      })
+      .where(and(eq(orderItems.orderId, orderId), eq(orderItems.id, item.id)));
+  }
 
   // If order was pending, advance it to confirmed/preparing
-  const [currentOrder] = await db.select({ status: orders.status }).from(orders).where(eq(orders.id, orderId));
   if (currentOrder && currentOrder.status === 'pending') {
     await db
       .update(orders)
