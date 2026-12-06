@@ -90,7 +90,7 @@ export async function transferOrder(orderId: string, userId: number, ip?: string
   const [order] = await db.select().from(orders).where(eq(orders.id, orderId));
   if (!order) throw new Error(`Pedido ${orderId} no encontrado`);
   if (order.status === 'cancelled' || order.status === 'completed') {
-    throw new Error('No se puede transferir un pedido finalizado o cancelado');
+    throw new Error('No se puede transferir un pedido finalizado o anulado');
   }
   if (order.paymentStatus === 'paid') {
     throw new Error('El pedido ya está cobrado');

@@ -33,7 +33,7 @@ export const createSplitController = async (c: Context) => {
     return c.json({ success: true, data: split }, 201);
   } catch (error: any) {
     const status = error.message?.includes('no encontrado') ? 404
-      : error.message?.includes('cancelado') || error.message?.includes('completado')
+      : error.message?.includes('anulado') || error.message?.includes('cancelado') || error.message?.includes('completado')
         || error.message?.includes('mezclar') || error.message?.includes('monto') || error.message?.includes('excede') ? 422
       : 500;
     return c.json({ success: false, message: safeMessage(error, 'Error al crear cuenta') }, status as any);
@@ -93,7 +93,7 @@ export const createEqualSplitsController = async (c: Context) => {
     return c.json({ success: true, data: splits }, 201);
   } catch (error: any) {
     const status = error.message?.includes('no encontrado') ? 404
-      : error.message?.includes('cancelado') || error.message?.includes('completado') || error.message?.includes('pagos') ? 422
+      : error.message?.includes('anulado') || error.message?.includes('cancelado') || error.message?.includes('completado') || error.message?.includes('pagos') ? 422
       : 500;
     return c.json({ success: false, message: safeMessage(error, 'Error al dividir en partes iguales') }, status as any);
   }
@@ -110,7 +110,7 @@ export const createCustomAmountSplitsController = async (c: Context) => {
     return c.json({ success: true, data: splits }, 201);
   } catch (error: any) {
     const status = error.message?.includes('no encontrado') ? 404
-      : error.message?.includes('cancelado') || error.message?.includes('completado') || error.message?.includes('coincide') ? 422
+      : error.message?.includes('anulado') || error.message?.includes('cancelado') || error.message?.includes('completado') || error.message?.includes('coincide') ? 422
       : 500;
     return c.json({ success: false, message: safeMessage(error, 'Error al dividir por montos') }, status as any);
   }

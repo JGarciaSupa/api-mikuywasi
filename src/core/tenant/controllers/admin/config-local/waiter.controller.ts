@@ -213,7 +213,7 @@ export const cancelOrderController = async (c: Context) => {
     });
     return c.json({ success: true, data: result });
   } catch (error: any) {
-    const msg = error.message || 'Error al cancelar el pedido';
+    const msg = error.message || 'Error al anular el pedido';
     const status = /no encontrado/i.test(msg) ? 404
       : /Contraseña de autorización inválida|usuario autorizado/i.test(msg) ? 403
       : /motivo|No se puede/i.test(msg) ? 422
