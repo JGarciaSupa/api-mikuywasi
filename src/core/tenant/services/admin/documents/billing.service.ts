@@ -19,7 +19,15 @@ import {
   users,
   cashSessions,
 } from '../../../../../db/tenant/schema';
-import { getTenantDb } from '../../../../../utils/tenant-context';
+import { getTenantDb, getTenantId } from '../../../../../utils/tenant-context';
+import {
+  consultDocumentSunat,
+  enqueueSunatReconcile,
+  isSunatDuplicateCode,
+  isWithinSunatLegalWindow,
+  getSunatLegalWindowDays,
+  reconcilePendingForCurrentTenant,
+} from './sunat-reconcile.service';
 import { toNum, roundMoney } from '../warehouse/shared/numbers';
 import { resolveFacturadorConfig } from '../../../../../utils/resolve-facturador-config';
 import { emitirComprobante, emitirNotaCredito, obtenerEmpresa, obtenerPdfBuffer, diagnosticarEmision, type CodigoMotivoNC } from '../../../../../utils/facturador-client';
@@ -1227,6 +1235,29 @@ async function emitirYActualizarDoc(
       updatedAt: sunatUpdate['updated_at'] as Date,
     })
     .where(eq(billingDocuments.id, doc.id));
+
+  // Hook de extensión para B2–B4 (no-op en B1): notifica cuando queda pendiente/recuperable
+  const finalStatus = sunatUpdate['sunat_status'] as string | null;
+  const finalCode = (sunatUpdate['sunat_code'] as string | null) ?? null;
+  const finalMsg = (sunatUpdate['sunat_message'] as string | null) ?? null;
+  if (
+    finalStatus &&
+    finalStatus !== 'ACEPTADO' &&
+    !isDefinitiveSunatRejection({ sunatCode: finalCode, sunatMessage: finalMsg })
+  ) {
+    try {
+      enqueueSunatReconcile({
+        tenantId: getTenantId(),
+        documentId: doc.id,
+        documentType: doc.documentType,
+        documentNumber: doc.documentNumber,
+        sunatStatus: finalStatus,
+        sunatCode: finalCode,
+      });
+    } catch {
+      /* nunca bloquear el flujo de emisión */
+    }
+  }
 }
 
 // ── List documents ─────────────────────────────────────────────────────────────
@@ -1473,7 +1504,10 @@ function assertSunatRetryable(doc: {
   }
 }
 
-export async function retryDocument(id: number) {
+export async function retryDocument(
+  id: number,
+  opts?: { skipConsult?: boolean; actor?: AuditActor },
+) {
   const db = getTenantDb();
 
   const [doc] = await db.select().from(billingDocuments).where(eq(billingDocuments.id, id));
@@ -1500,6 +1534,51 @@ export async function retryDocument(id: number) {
     .select()
     .from(billingDocumentLines)
     .where(eq(billingDocumentLines.documentId, id));
+
+  // Antes de reenviar (sendBill), consultar en SUNAT Producción si ya fue aceptado en un intento
+  // previo (evita duplicar ventas o provocar código 1033 tras timeouts).
+  if (!opts?.skipConsult) {
+    try {
+      const consultRes = await consultDocumentSunat(id, { actor: opts?.actor });
+      if (consultRes.outcome === 'reconciled_accepted' || consultRes.outcome === 'already_accepted') {
+        return { document: consultRes.document, lines, reconciled: true };
+      }
+      if (consultRes.outcome === 'definitive_rejected') {
+        throw new Error(
+          `SUNAT confirmó que ${doc.documentNumber} fue rechazado o dado de baja: ${consultRes.message}`,
+        );
+      }
+      if (isSunatDuplicateCode(doc)) {
+        if (consultRes.outcome === 'unsupported') {
+          throw new Error(
+            'SUNAT reportó código 1033 (ya informado anteriormente) y no hay credenciales de Validez CPE para verificarlo automáticamente. Confirma primero en Portal SOL antes de reenviar o anular para no duplicar la venta.',
+          );
+        }
+        if (consultRes.outcome === 'not_in_sunat') {
+          throw new Error(
+            'SUNAT reportó código 1033 y la consulta de validez no coincide con la fecha y monto de esta venta. Ese correlativo pertenece a otro comprobante en SUNAT: anula y emite con un número nuevo.',
+          );
+        }
+      }
+      if (consultRes.outcome === 'not_in_sunat' && !isWithinSunatLegalWindow(doc.documentType, doc.issuedAt)) {
+        const days = getSunatLegalWindowDays(doc.documentType);
+        throw new Error(
+          `El comprobante no existe en SUNAT y ya superó el plazo legal de ${days} días calendario. Anúlalo y emite uno nuevo con fecha actual.`,
+        );
+      }
+    } catch (consultErr: any) {
+      // Relanzar guardas de negocio (rechazo definitivo, 1033, plazo vencido, lock).
+      // Si falló solo la red al consultar en Producción, permitir que el flujo intente o reporte el error.
+      if (
+        consultErr?.message?.includes('código 1033') ||
+        consultErr?.message?.includes('plazo legal') ||
+        consultErr?.message?.includes('rechazado o dado de baja') ||
+        consultErr?.message?.includes('siendo consultado')
+      ) {
+        throw consultErr;
+      }
+    }
+  }
 
   const taxRate = toNum(doc.taxRate);
   const orderItemIds = lines.map((line) => line.orderItemId).filter((id): id is number => id != null);
@@ -1543,7 +1622,21 @@ export async function retryDocument(id: number) {
   await emitirYActualizarDoc(db, doc, emitLines, resolveDocumentTaxRate(emitLines, taxRate));
 
   const [updated] = await db.select().from(billingDocuments).where(eq(billingDocuments.id, id));
-  return { document: updated, lines };
+  return { document: updated, lines, reconciled: false };
+}
+
+export { consultDocumentSunat };
+
+export async function reconcilePendingDocuments(opts: {
+  branchId?: number;
+  limit?: number;
+  concurrency?: number;
+  actor?: AuditActor;
+}) {
+  return reconcilePendingForCurrentTenant({
+    ...opts,
+    resendFn: (docId) => retryDocument(docId, { skipConsult: true, actor: opts.actor }),
+  });
 }
 
 // ── Correct buyer data and retry ──────────────────────────────────────────────

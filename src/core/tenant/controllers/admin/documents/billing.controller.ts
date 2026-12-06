@@ -322,16 +322,55 @@ export const retryVoidSunatController = async (c: Context) => {
 export const retryDocumentController = async (c: Context) => {
   try {
     const id = Number(c.req.param('id'));
-    const result = await billingService.retryDocument(id);
+    const result = await billingService.retryDocument(id, { actor: getAuditActor(c) });
     return c.json({ success: true, data: result });
   } catch (error: any) {
     const status =
       error.message?.includes('no encontrado') ? 404 :
         error.message?.includes('anulado') || error.message?.includes('aceptado')
           || error.message?.includes('notas de venta') || error.message?.includes('deshabilitada')
-          || error.message?.includes('serie') || error.message?.includes('rechazó definitivamente') ? 422 :
+          || error.message?.includes('serie') || error.message?.includes('rechazó definitivamente')
+          || error.message?.includes('código 1033') || error.message?.includes('plazo legal')
+          || error.message?.includes('rechazado o dado de baja') || error.message?.includes('siendo consultado') ? 422 :
           500;
     return c.json({ success: false, message: safeMessage(error, 'Error al reintentar envío') }, status as any);
+  }
+};
+
+export const consultSunatController = async (c: Context) => {
+  try {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id) || id <= 0) {
+      return c.json({ success: false, message: 'ID de documento inválido' }, 400);
+    }
+    const result = await billingService.consultDocumentSunat(id, { actor: getAuditActor(c) });
+    return c.json({ success: true, data: result });
+  } catch (error: any) {
+    const status =
+      error.status === 422 ? 422 :
+        error.message?.includes('no encontrado') ? 404 :
+          error.message?.includes('anulado') || error.message?.includes('Solo se pueden')
+            || error.message?.includes('serie') || error.message?.includes('siendo consultado')
+            || error.message?.includes('Facturación electrónica no configurada') ? 422 :
+            error.message?.includes('SUNAT') || error.message?.includes('Facturador') ? 502 :
+              500;
+    return c.json({ success: false, message: safeMessage(error, 'Error al consultar estado en SUNAT') }, status as any);
+  }
+};
+
+export const reconcilePendingController = async (c: Context) => {
+  try {
+    const body = await c.req.json().catch(() => ({})) as { branchId?: number; limit?: number };
+    const branchId = body.branchId != null ? Number(body.branchId) : undefined;
+    const limit = body.limit != null ? Number(body.limit) : undefined;
+    const result = await billingService.reconcilePendingDocuments({
+      branchId: branchId && Number.isFinite(branchId) ? branchId : undefined,
+      limit: limit && Number.isFinite(limit) ? limit : undefined,
+      actor: getAuditActor(c),
+    });
+    return c.json({ success: true, data: result });
+  } catch (error: any) {
+    return c.json({ success: false, message: safeMessage(error, 'Error al conciliar comprobantes pendientes') }, 500);
   }
 };
 
