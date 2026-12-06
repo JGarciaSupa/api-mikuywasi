@@ -211,6 +211,25 @@ export const RBAC_ACTIONS: SeedAction[] = [
       { code: 'seguridad.reimprimir_comanda_sin_contrasena', name: 'Reimprimir comandas sin contraseña de supervisor', description: 'Reimprime comandas físicas sin escribir la contraseña de un supervisor (gerente).', order: 12 },
     ],
   },
+  {
+    code: 'reportes',
+    name: 'Reportes y Tableros',
+    description: 'Tableros en tiempo real y centro unificado de reportes gerenciales, operativos y antifraude.',
+    icon: 'BarChart3',
+    order: 10,
+    subActions: [
+      { code: 'reportes.dashboard_ejecutivo', name: 'Tablero ejecutivo multi-sucursal', description: 'Ver el tablero gerencial comparativo entre sucursales y periodos.', order: 1 },
+      { code: 'reportes.dashboard_operativo', name: 'Tablero operativo de sede', description: 'Ver ocupación de mesas, semáforo antifraude, alertas de stock y ranking de mozos en vivo.', order: 2 },
+      { code: 'reportes.dashboard_kds', name: 'Tablero de producción KDS', description: 'Ver tiempos promedio de despacho por estación y cola pendiente en vivo.', order: 3 },
+      { code: 'reportes.ventas_caja', name: 'Reportes de ventas y caja', description: 'Consultar consolidado de ventas por canal/pago, cuentas por cobrar y liquidación de turnos X/Z.', order: 4 },
+      { code: 'reportes.productos_rentabilidad', name: 'Paloteo ABC e ingeniería de menú', description: 'Consultar paloteo valorizado ABC y rentabilidad / matriz BCG de platos.', order: 5 },
+      { code: 'reportes.productividad_mozos', name: 'Productividad de mozos y propinas', description: 'Consultar ranking de ventas, mesas atendidas, venta sugestiva y liquidación de propinas.', order: 6 },
+      { code: 'reportes.auditoria_antifraude', name: 'Auditoría y seguridad antifraude', description: 'Consultar anulaciones pre/post cocina, cortesías/descuentos, reimpresiones de pre-cuenta y anomalías de caja.', order: 7 },
+      { code: 'reportes.costos_inventario', name: 'Costos, kardex y teórico vs. real', description: 'Consultar kardex valorizado, desviación teórico vs. real, mermas y vencimientos.', order: 8 },
+      { code: 'reportes.tiempos_cocina', name: 'Tiempos de atención por estación', description: 'Consultar tiempos de preparación y cumplimiento SLA por estación de cocina.', order: 9 },
+      { code: 'reportes.exportar', name: 'Exportar reportes (Excel / PDF / 80mm)', description: 'Descargar reportes en Excel/PDF o imprimir resúmenes en térmica de 80mm.', order: 10 },
+    ],
+  },
 ];
 
 // Entra al catálogo, pero ningún rol base lo trae. Gerencia lo marca en su rol.
@@ -258,6 +277,7 @@ export const RBAC_ROLES: SeedRole[] = [
       'facturacion.ver_documentos',
       'facturacion.emitir',
       'facturacion.ver_pdf',
+      'reportes.ventas_caja',
     ],
   },
   {
@@ -267,6 +287,7 @@ export const RBAC_ROLES: SeedRole[] = [
     subActionCodes: [
       'cocina.ver_ordenes',
       'cocina.actualizar_estado',
+      'reportes.dashboard_kds',
     ],
   },
   {
@@ -318,6 +339,25 @@ export const RBAC_ROLES: SeedRole[] = [
       'almacen.porcionamientos',
       'almacen.ajustes_inventario',
       'almacen.kardex',
+      'reportes.costos_inventario',
+    ],
+  },
+  {
+    code: 'rol_contador',
+    name: 'Contador',
+    description: 'Acceso de solo lectura y exportación a reportes financieros, SUNAT, caja e inventario valorizado.',
+    subActionCodes: [
+      'administracion.ver_inicio',
+      'facturacion.ver_documentos',
+      'facturacion.ver_registro_ventas',
+      'caja.ver_sesiones',
+      'caja.ver_contabilidad',
+      'almacen.kardex',
+      'reportes.dashboard_ejecutivo',
+      'reportes.ventas_caja',
+      'reportes.productos_rentabilidad',
+      'reportes.costos_inventario',
+      'reportes.exportar',
     ],
   },
 ];

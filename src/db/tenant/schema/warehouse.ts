@@ -610,6 +610,7 @@ export const salesDischarge = pgTable('sales_discharge', {
 	branchIdx: index('sales_discharge_branch_idx').on(table.branchId),
 	areaIdx: index('sales_discharge_area_idx').on(table.areaId),
 	statusIdx: index('sales_discharge_status_idx').on(table.status),
+	branchDateIdx: index('sales_discharge_branch_date_idx').on(table.branchId, table.date),
 }));
 
 export const salesDischargeLines = pgTable('sales_discharge_lines', {
