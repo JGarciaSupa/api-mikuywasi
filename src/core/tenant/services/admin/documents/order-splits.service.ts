@@ -91,7 +91,7 @@ async function assertOrderEditable(db: ReturnType<typeof getTenantDb>, orderId: 
   const [order] = await db.select({ status: orders.status }).from(orders).where(eq(orders.id, orderId));
   if (!order) throw new Error('Pedido no encontrado');
   if (['cancelled', 'completed'].includes(order.status)) {
-    throw new Error('No se pueden modificar cuentas de un pedido cancelado o completado');
+    throw new Error('No se pueden modificar cuentas de un pedido anulado o completado');
   }
 }
 

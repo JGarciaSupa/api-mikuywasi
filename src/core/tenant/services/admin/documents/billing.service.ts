@@ -624,7 +624,7 @@ export async function previewDocument(
 
   const [order] = await db.select().from(orders).where(eq(orders.id, orderId));
   if (!order) throw new Error('Pedido no encontrado');
-  if (order.status === 'cancelled') throw new Error('No se puede facturar un pedido cancelado');
+  if (order.status === 'cancelled') throw new Error('No se puede facturar un pedido anulado');
 
   // Validar pago antes de mostrar preview
   if (splitId != null) {
@@ -703,7 +703,7 @@ export async function preflightDocument(input: PreflightDocumentInput) {
 
   const [order] = await db.select().from(orders).where(eq(orders.id, input.orderId));
   if (!order) throw new Error('Pedido no encontrado');
-  if (order.status === 'cancelled') throw new Error('No se puede facturar un pedido cancelado');
+  if (order.status === 'cancelled') throw new Error('No se puede facturar un pedido anulado');
 
   if (input.splitId != null) {
     const [split] = await db
@@ -846,7 +846,7 @@ export async function createDocument(input: CreateDocumentInput) {
 
   const [order] = await db.select().from(orders).where(eq(orders.id, input.orderId));
   if (!order) throw new Error('Pedido no encontrado');
-  if (order.status === 'cancelled') throw new Error('No se puede facturar un pedido cancelado');
+  if (order.status === 'cancelled') throw new Error('No se puede facturar un pedido anulado');
 
   // Bloquear facturación hasta que el pago esté completo
   if (input.splitId != null) {
@@ -2270,7 +2270,7 @@ export async function voidDocument(
     userName: voidedByName ?? undefined,
     module: 'facturacion',
     ipAddress: actor?.ip ?? null,
-    description: `Comprobante ${doc.documentNumber} (${doc.documentType}) anulado. Pedido ${doc.orderId} ${cancelOrder ? 'cancelado' : 'revivido a pendiente de pago'}. Motivo: ${reason.trim()}`,
+    description: `Comprobante ${doc.documentNumber} (${doc.documentType}) anulado. Pedido ${doc.orderId} ${cancelOrder ? 'anulado' : 'revivido a pendiente de pago'}. Motivo: ${reason.trim()}`,
   });
 
   const [final] = await db.select().from(billingDocuments).where(eq(billingDocuments.id, id));

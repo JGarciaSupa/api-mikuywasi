@@ -411,8 +411,8 @@ export async function cancelOrder(orderId: string, actor?: AuditActor, opts: Del
   if (!order) throw new Error(`Pedido ${orderId} no encontrado`);
 
   assertNotTransferred(order, orderId);
-  if (order.status === 'cancelled') throw new Error('El pedido ya está cancelado');
-  if (order.status === 'completed') throw new Error('No se puede cancelar un pedido completado');
+  if (order.status === 'cancelled') throw new Error('El pedido ya está anulado');
+  if (order.status === 'completed') throw new Error('No se puede anular un pedido completado');
 
   // Con un comprobante vigente el pedido se anula desde Documentos (nota de crédito /
   // anulación con "anular pedido"); si no, la boleta o factura seguiría válida ante SUNAT.
