@@ -240,7 +240,7 @@ export const getOrders = async (filters: GetOrdersFilters) => {
     const hasCourtesyDoc = docs.some((d) => d.status === 'issued' && d.documentType === 'cortesia');
     const orderBillableTotal = roundMoney(toNum(row.order.subtotal) + toNum(row.order.deliveryFee));
     const billedTotal = roundMoney(activeSaleDocs.reduce((sum, d) => sum + toNum(d.total), 0));
-    const isPaidWithBillableTotal = row.order.paymentStatus === 'paid' && orderBillableTotal > 0 && !hasCourtesyDoc;
+    const isPaidWithBillableTotal = row.order.status !== 'cancelled' && row.order.paymentStatus === 'paid' && orderBillableTotal > 0 && !hasCourtesyDoc;
     const hasMissingReceipt = isPaidWithBillableTotal && (activeSaleDocs.length === 0 || billedTotal + 0.05 < orderBillableTotal);
 
     return {
@@ -451,12 +451,14 @@ export const getOrderById = async (id: string) => {
   const paidTotal = splitsEnriched.length > 0
     ? roundMoney(splitsEnriched.filter((s) => s.paymentStatus === 'paid').reduce((sum, s) => sum + toNum(s.total), 0))
     : (order.paymentStatus === 'paid' ? orderTotal : 0);
-  const unbilledPaidAmount = splitsEnriched.length > 0
-    ? roundMoney(paidSplitsWithoutDoc.reduce((sum, s) => sum + toNum(s.total), 0))
-    : (order.paymentStatus === 'paid' && !allItemsCourtesy && orderTotal > 0
-        ? (activeSaleDocs.length === 0 ? orderTotal : Math.max(0, roundMoney(orderTotal - billedTotal)))
-        : 0);
-  const hasMissingReceipt = !allItemsCourtesy && orderTotal > 0 && (
+  const unbilledPaidAmount = order.status === 'cancelled'
+    ? 0
+    : splitsEnriched.length > 0
+      ? roundMoney(paidSplitsWithoutDoc.reduce((sum, s) => sum + toNum(s.total), 0))
+      : (order.paymentStatus === 'paid' && !allItemsCourtesy && orderTotal > 0
+          ? (activeSaleDocs.length === 0 ? orderTotal : Math.max(0, roundMoney(orderTotal - billedTotal)))
+          : 0);
+  const hasMissingReceipt = order.status !== 'cancelled' && !allItemsCourtesy && orderTotal > 0 && (
     paidSplitsWithoutDoc.length > 0 ||
     (order.paymentStatus === 'paid' && (activeSaleDocs.length === 0 || billedTotal + 0.05 < orderTotal))
   );
