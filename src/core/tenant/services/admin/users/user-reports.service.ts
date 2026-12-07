@@ -43,39 +43,52 @@ const inSession = {
 
 const resolveTz = (tz?: string) => (tz && TZ_REGEX.test(tz) ? tz : DEFAULT_TZ);
 
-/**
- * Propinas por mozo: propinas de los cobros (cash_movements.tip_amount, ya incluidas en el
- * ingreso) de pedidos con ese mozo asignado (orders.waiter_id), sin los cobros revertidos.
- * Rango por fecha del cobro.
- */
-const tipsByWaiter = (f: UserReportFilters, userId?: number) => {
-  const db = getTenantDb();
-  const conditions = [
-    eq(orders.branchId, f.branchId),
-    eq(cashMovements.movementType, 'income'),
-    gte(cashMovements.createdAt, f.startDate),
-    lte(cashMovements.createdAt, f.endDate),
-    ...inSession.movements(f),
-    sql`CAST(${cashMovements.tipAmount} AS DECIMAL) > 0`,
-    notReversedIncomeSql({ id: cashMovements.id, sessionId: cashMovements.sessionId, orderId: cashMovements.orderId, splitId: cashMovements.splitId, reference: cashMovements.reference }),
-  ];
-  if (userId) conditions.push(eq(orders.waiterId, userId));
-  return db
-    .select({
-      userId: orders.waiterId,
-      tipsCount: count(),
-      tipsTotal: sql<string>`COALESCE(SUM(CAST(${cashMovements.tipAmount} AS DECIMAL)), 0)`,
-    })
-    .from(cashMovements)
-    .innerJoin(orders, eq(cashMovements.orderId, orders.id))
-    .where(and(...conditions))
-    .groupBy(orders.waiterId);
-};
-
 // El pedido entra a la caja que está abierta, así que cash_session_id es del cajero.
 // La venta del mozo es orders.waiter_id. Si el pedido no tiene mozo (kiosko, web),
 // se queda en el dueño del turno para no perderla.
 const waiterOwnerExpr = sql<number>`COALESCE(${orders.waiterId}, ${cashSessions.userId})`;
+
+/**
+ * Propinas por mozo: propinas netas de los cobros (cash_movements.tip_amount, ya incluidas en el
+ * ingreso) de pedidos con ese mozo asignado (o dueño del turno si no tiene mozo), sin cobros
+ * revertidos y neteando ajustes cambio_forma_pago. Rango por fecha del cobro.
+ */
+const tipsByWaiter = (f: UserReportFilters, userId?: number) => {
+  const db = getTenantDb();
+  const notReversed = notReversedIncomeSql({
+    id: cashMovements.id,
+    sessionId: cashMovements.sessionId,
+    orderId: cashMovements.orderId,
+    splitId: cashMovements.splitId,
+    reference: cashMovements.reference,
+  });
+  const signedTipExpr = sql`CASE WHEN ${cashMovements.movementType} = 'income' THEN CAST(${cashMovements.tipAmount} AS DECIMAL) ELSE -CAST(${cashMovements.tipAmount} AS DECIMAL) END`;
+  const conditions = [
+    eq(orders.branchId, f.branchId),
+    gte(cashMovements.createdAt, f.startDate),
+    lte(cashMovements.createdAt, f.endDate),
+    ...inSession.movements(f),
+    sql`CAST(${cashMovements.tipAmount} AS DECIMAL) > 0`,
+    sql`(
+      (${cashMovements.movementType} = 'income' AND ${notReversed})
+      OR (${cashMovements.movementType} = 'expense' AND ${cashMovements.reference} = 'cambio_forma_pago')
+    )`,
+  ];
+  if (userId) conditions.push(sql`${waiterOwnerExpr} = ${userId}`);
+  return db
+    .select({
+      userId: waiterOwnerExpr,
+      tipsCount: sql<number>`COUNT(*) FILTER (WHERE ${cashMovements.movementType} = 'income')::int`,
+      tipsTotal: sql<string>`COALESCE(SUM(${signedTipExpr}), 0)`,
+      cashTips: sql<string>`COALESCE(SUM(${signedTipExpr}) FILTER (WHERE ${cashMovements.isCash} IS TRUE), 0)`,
+      digitalTips: sql<string>`COALESCE(SUM(${signedTipExpr}) FILTER (WHERE ${cashMovements.isCash} IS NOT TRUE), 0)`,
+    })
+    .from(cashMovements)
+    .innerJoin(orders, eq(cashMovements.orderId, orders.id))
+    .innerJoin(cashSessions, eq(orders.cashSessionId, cashSessions.id))
+    .where(and(...conditions))
+    .groupBy(sql`1`);
+};
 
 /**
  * Ventas como mozo: pedidos asignados a este usuario. Excluye cancelados.

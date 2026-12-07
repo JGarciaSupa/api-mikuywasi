@@ -421,7 +421,7 @@ export async function getOperationalDashboard(branchId: number, timezone = 'Amer
       .orderBy(sql`CAST(${stockSnapshot.currentStock} AS DECIMAL) - CAST(COALESCE(${itemAreaAssignments.reorderLevel}, ${items.minStock}, 0) AS DECIMAL) ASC`)
       .limit(10);
 
-    // 4. Ranking de mozos en vivo (hoy)
+    // 4. Ranking de mozos en vivo (hoy) — propinas netas desde cash_movements para cuadrar con Reportes
     const waiterRankingRows = await db
       .select({
         waiterId: orders.waiterId,
@@ -429,7 +429,6 @@ export async function getOperationalDashboard(branchId: number, timezone = 'Amer
         ordersCount: count(),
         tablesCount: sql<number>`COUNT(DISTINCT ${orders.tableId})::int`,
         totalSales: sql<string>`COALESCE(SUM(CASE WHEN ${orders.isCourtesy} THEN 0 ELSE CAST(${orders.total} AS DECIMAL) END), 0)`,
-        tipsTotal: sql<string>`COALESCE(SUM(CAST(${orders.tipAmount} AS DECIMAL)), 0)`,
       })
       .from(orders)
       .innerJoin(users, eq(orders.waiterId, users.id))
@@ -442,6 +441,35 @@ export async function getOperationalDashboard(branchId: number, timezone = 'Amer
       .groupBy(orders.waiterId, users.name)
       .orderBy(desc(sql`5`))
       .limit(10);
+
+    const notReversedLive = notReversedIncomeSql({
+      id: cashMovements.id,
+      sessionId: cashMovements.sessionId,
+      orderId: cashMovements.orderId,
+      splitId: cashMovements.splitId,
+      reference: cashMovements.reference,
+    });
+    const signedTipLive = sql`CASE WHEN ${cashMovements.movementType} = 'income' THEN CAST(${cashMovements.tipAmount} AS DECIMAL) ELSE -CAST(${cashMovements.tipAmount} AS DECIMAL) END`;
+    const waiterTipsTodayRows = await db
+      .select({
+        waiterId: orders.waiterId,
+        tipsTotal: sql<string>`COALESCE(SUM(${signedTipLive}), 0)`,
+      })
+      .from(cashMovements)
+      .innerJoin(cashSessions, eq(cashMovements.sessionId, cashSessions.id))
+      .innerJoin(orders, eq(cashMovements.orderId, orders.id))
+      .where(and(
+        eq(cashSessions.branchId, branchId),
+        isNotNull(orders.waiterId),
+        gte(cashMovements.createdAt, todayStart),
+        sql`CAST(${cashMovements.tipAmount} AS DECIMAL) > 0`,
+        sql`(
+          (${cashMovements.movementType} = 'income' AND ${notReversedLive})
+          OR (${cashMovements.movementType} = 'expense' AND ${cashMovements.reference} = 'cambio_forma_pago')
+        )`,
+      ))
+      .groupBy(orders.waiterId);
+    const waiterTipsTodayMap = new Map(waiterTipsTodayRows.map((t) => [t.waiterId, toNum(t.tipsTotal)]));
 
     // Ventas en vivo de hoy
     const [salesToday] = await db
@@ -501,7 +529,7 @@ export async function getOperationalDashboard(branchId: number, timezone = 'Amer
           tablesCount: r.tablesCount,
           totalSales: sales,
           avgTicket: r.ordersCount > 0 ? roundMoney(sales / r.ordersCount) : 0,
-          tipsTotal: roundMoney(toNum(r.tipsTotal)),
+          tipsTotal: roundMoney(waiterTipsTodayMap.get(r.waiterId) ?? 0),
         };
       }),
     };
