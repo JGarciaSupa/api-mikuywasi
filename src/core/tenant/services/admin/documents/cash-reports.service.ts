@@ -85,10 +85,15 @@ const sessionReversalsSql = () =>
       AND EXISTS (SELECT 1 FROM cash_movements i WHERE i.session_id = r.session_id AND i.movement_type = 'income'
         AND i.order_id IS NOT DISTINCT FROM r.order_id AND i.split_id IS NOT DISTINCT FROM r.split_id))`;
 
-/** Propinas del turno (ya incluidas en los ingresos), sin los cobros revertidos */
+/** Propinas netas del turno (ya incluidas en los ingresos), sin cobros revertidos y neteando ajustes cambio_forma_pago */
 const sessionTipsSql = () =>
-  sql<string>`(SELECT COALESCE(SUM(m.tip_amount), 0) FROM cash_movements m WHERE m.session_id = ${cashSessions.id} AND m.movement_type = 'income'
-    AND ${notReversedIncomeSql(movementCols('m'))})`;
+  sql<string>`(SELECT COALESCE(SUM(CASE WHEN m.movement_type = 'income' THEN m.tip_amount ELSE -m.tip_amount END), 0)
+    FROM cash_movements m
+    WHERE m.session_id = ${cashSessions.id}
+      AND (
+        (m.movement_type = 'income' AND ${notReversedIncomeSql(movementCols('m'))})
+        OR (m.movement_type = 'expense' AND m.reference = 'cambio_forma_pago' AND m.tip_amount > 0)
+      ))`;
 
 /**
  * Resumen de caja: KPIs de movimientos y turnos + series diarias + desgloses
@@ -126,15 +131,22 @@ export const getCashReportSummary = async (filters: CashReportFilters) => {
   const netSales = roundMoney(sale.total - reversal.total);
   const totalIncome = roundMoney(netSales + manualIncome.total);
 
-  // Propinas de los cobros del rango (ya incluidas en los ingresos), sin los cobros revertidos
+  // Propinas netas de los cobros del rango (ya incluidas en los ingresos), sin cobros revertidos y neteando cambio_forma_pago
+  const signedTipExpr = sql`CASE WHEN ${cashMovements.movementType} = 'income' THEN CAST(${cashMovements.tipAmount} AS DECIMAL) ELSE -CAST(${cashMovements.tipAmount} AS DECIMAL) END`;
   const [tipsAgg] = await db
     .select({
-      totalTips: sql<string>`COALESCE(SUM(${cashMovements.tipAmount}), 0)`,
-      cashTips: sql<string>`COALESCE(SUM(${cashMovements.tipAmount}) FILTER (WHERE ${cashMovements.isCash} IS TRUE), 0)`,
+      totalTips: sql<string>`COALESCE(SUM(${signedTipExpr}), 0)`,
+      cashTips: sql<string>`COALESCE(SUM(${signedTipExpr}) FILTER (WHERE ${cashMovements.isCash} IS TRUE), 0)`,
     })
     .from(cashMovements)
     .innerJoin(cashSessions, eq(cashMovements.sessionId, cashSessions.id))
-    .where(and(movesWhere, eq(cashMovements.movementType, 'income'), notReversedIncome));
+    .where(and(
+      movesWhere,
+      sql`(
+        (${cashMovements.movementType} = 'income' AND ${notReversedIncome})
+        OR (${cashMovements.movementType} = 'expense' AND ${cashMovements.reference} = 'cambio_forma_pago' AND CAST(${cashMovements.tipAmount} AS DECIMAL) > 0)
+      )`,
+    ));
 
   // Turnos: conteos y diferencias (solo cerrados tienen diferencia)
   const [sessionsAgg] = await db

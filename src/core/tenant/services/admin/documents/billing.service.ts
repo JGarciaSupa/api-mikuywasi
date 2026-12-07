@@ -1936,6 +1936,7 @@ export async function getDocumentReceipt(id: number, userId?: number) {
     paymentMethod: string | null;
     retentionPercentage: string;
     retentionAmount: string;
+    tipAmount: string;
     chargedTotal: string;
   } | null = null;
 
@@ -1945,6 +1946,7 @@ export async function getDocumentReceipt(id: number, userId?: number) {
         paymentMethod: orderSplits.paymentMethod,
         retentionPercentage: orderSplits.retentionPercentage,
         retentionAmount: orderSplits.retentionAmount,
+        tipAmount: orderSplits.tipAmount,
         total: orderSplits.total,
       })
       .from(orderSplits)
@@ -1957,12 +1959,17 @@ export async function getDocumentReceipt(id: number, userId?: number) {
         .where(eq(orderPayments.splitId, doc.splitId))
         .orderBy(orderPayments.id);
 
+      const splitTipTotal = mixed.length > 0
+        ? mixed.reduce((acc, p) => acc + toNum(p.tipAmount), 0)
+        : toNum(split.tipAmount);
+
       paymentSummary = {
         paymentMethod: mixed.length > 0
           ? mixed.map((p) => `${p.paymentMethod} S/ ${toNum(p.amount).toFixed(2)}${p.reference ? ` (REF ${p.reference})` : ''}`).join(' + ')
           : (split.paymentMethod ?? null),
         retentionPercentage: split.retentionPercentage ?? '0.00',
         retentionAmount: split.retentionAmount ?? '0.00',
+        tipAmount: splitTipTotal.toFixed(2),
         chargedTotal: split.total ?? doc.total,
       };
     }
@@ -1972,6 +1979,7 @@ export async function getDocumentReceipt(id: number, userId?: number) {
         paymentMethod: orders.paymentMethod,
         retentionPercentage: orders.retentionPercentage,
         retentionAmount: orders.retentionAmount,
+        tipAmount: orders.tipAmount,
         total: orders.total,
       })
       .from(orders)
@@ -1982,14 +1990,20 @@ export async function getDocumentReceipt(id: number, userId?: number) {
       const mixed = await db
         .select({ paymentMethod: orderPayments.paymentMethod, amount: orderPayments.amount, tipAmount: orderPayments.tipAmount, reference: orderPayments.reference })
         .from(orderPayments)
-        .where(eq(orderPayments.orderId, doc.orderId))
+        .where(and(eq(orderPayments.orderId, doc.orderId), isNull(orderPayments.splitId)))
         .orderBy(orderPayments.id);
+
+      const orderTipTotal = mixed.length > 0
+        ? mixed.reduce((acc, p) => acc + toNum(p.tipAmount), 0)
+        : toNum(order.tipAmount);
+
       paymentSummary = {
         paymentMethod: mixed.length > 0
           ? mixed.map((p) => `${p.paymentMethod} S/ ${toNum(p.amount).toFixed(2)}${p.reference ? ` (REF ${p.reference})` : ''}`).join(' + ')
           : (order.paymentMethod ?? null),
         retentionPercentage: order.retentionPercentage ?? '0.00',
         retentionAmount: order.retentionAmount ?? '0.00',
+        tipAmount: orderTipTotal.toFixed(2),
         chargedTotal: order.total ?? doc.total,
       };
     }

@@ -109,6 +109,7 @@ export async function payOrderWithMultiplePayments(
         isCash: r.isCash,
         retentionPercentage: r.retentionPercentage,
         retentionAmount: r.retentionAmount,
+        reference: r.reference ?? null,
       })),
       actor,
     );

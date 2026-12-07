@@ -491,6 +491,12 @@ export const getOrderById = async (id: string) => {
     .then((m) => m.getComandaReprintLogs(id))
     .catch(() => []);
 
+  const paymentsRows = await db
+    .select()
+    .from(orderPayments)
+    .where(eq(orderPayments.orderId, id))
+    .orderBy(asc(orderPayments.id));
+
   return {
     ...order,
     items: items.map((item) => ({
@@ -500,6 +506,7 @@ export const getOrderById = async (id: string) => {
     annulledItems: annulledRows,
     billingDocuments: docsList,
     splits: splitsEnriched,
+    payments: paymentsRows,
     billingSummary: {
       orderTotal,
       paidTotal,
@@ -752,6 +759,7 @@ export const updateOrderPaymentStatus = async (
               isCash: p.isCash ?? (p.paymentMethod.toLowerCase().includes('efectivo') || p.paymentMethod.toLowerCase().includes('cash')),
               retentionPercentage: retPct.toFixed(2),
               retentionAmount: roundMoney((toNum(p.amount) * retPct) / 100).toFixed(2),
+              reference: p.reference?.trim().slice(0, 50) || null,
             };
           }),
           actor,
@@ -759,7 +767,12 @@ export const updateOrderPaymentStatus = async (
       } else {
         await recordOrderSaleIncome(
           id,
-          { amount: total, paymentMethod: paymentMethod ?? order.paymentMethod ?? null, tipAmount: nextTipAmount },
+          {
+            amount: total,
+            paymentMethod: paymentMethod ?? order.paymentMethod ?? null,
+            tipAmount: nextTipAmount,
+            reference: payments?.[0]?.reference?.trim().slice(0, 50) || null,
+          },
           actor,
         );
       }
@@ -995,16 +1008,32 @@ export async function updateOrderPaymentMethod(
     authorizedById = auth.userId;
   }
 
+  let targetBaseAmount = roundMoney(toNum(order.subtotal) + toNum(order.deliveryFee));
+  if (input.splitId != null) {
+    const [sp] = await db
+      .select({ total: orderSplits.total, subtotal: orderSplits.subtotal })
+      .from(orderSplits)
+      .where(and(eq(orderSplits.id, input.splitId), eq(orderSplits.orderId, orderId)))
+      .limit(1);
+    if (!sp) throw new Error(`Cuenta dividida #${input.splitId} no encontrada en este pedido`);
+    targetBaseAmount = roundMoney(toNum(sp.total || sp.subtotal));
+  }
+
   const paymentsList = (input.payments && input.payments.length > 0)
     ? input.payments
     : [{
         paymentMethodId: input.paymentMethodId ?? order.paymentMethodId,
         paymentMethod: input.paymentMethod ?? order.paymentMethod ?? 'Efectivo',
-        amount: toNum(order.total),
+        amount: targetBaseAmount,
         tipAmount: toNum(input.tipAmount ?? order.tipAmount),
         retentionPercentage: input.retentionPercentage ?? toNum(order.retentionPercentage),
-        retentionAmount: roundMoney(((toNum(order.total)) * (input.retentionPercentage ?? toNum(order.retentionPercentage))) / 100),
+        retentionAmount: roundMoney((targetBaseAmount * (input.retentionPercentage ?? toNum(order.retentionPercentage))) / 100),
       }];
+
+  const newBaseSum = roundMoney(paymentsList.reduce((acc, p) => acc + toNum(p.amount), 0));
+  if (Math.abs(newBaseSum - targetBaseAmount) > 0.01) {
+    throw new Error(`La suma de los pagos de consumo (S/ ${newBaseSum.toFixed(2)}) debe coincidir con el monto de la venta (S/ ${targetBaseAmount.toFixed(2)})`);
+  }
 
   // 1. Actualizar movimientos de caja y recalcular arqueo de la sesión abierta
   await updateOrderPaymentCashMovements(
@@ -1018,6 +1047,7 @@ export async function updateOrderPaymentMethod(
       isCash: p.isCash,
       retentionPercentage: (p.retentionPercentage ?? 0).toFixed(2),
       retentionAmount: (p.retentionAmount ?? 0).toFixed(2),
+      reference: p.reference?.trim().slice(0, 50) || null,
     })),
     actor,
     paidSessionClosed ? authorizedById : null,
@@ -1053,9 +1083,11 @@ export async function updateOrderPaymentMethod(
     ? paymentsList[0].paymentMethod
     : paymentsList.map((p) => `${p.paymentMethod} (S/ ${toNum(p.amount).toFixed(2)})`).join(', ');
   const primaryMethodId = paymentsList.length === 1 ? (paymentsList[0].paymentMethodId ?? null) : null;
-  const sumTip = paymentsList.reduce((acc, p) => acc + (toNum(p.tipAmount) || 0), 0);
-  const sumRetPct = paymentsList.length === 1 ? toNum(paymentsList[0].retentionPercentage) : 0;
-  const sumRetAmt = paymentsList.reduce((acc, p) => acc + (toNum(p.retentionAmount) || 0), 0);
+  const sumTip = roundMoney(paymentsList.reduce((acc, p) => acc + (toNum(p.tipAmount) || 0), 0));
+  const sumRetAmt = roundMoney(paymentsList.reduce((acc, p) => acc + (toNum(p.retentionAmount) || 0), 0));
+  const sumRetPct = paymentsList.length === 1
+    ? roundMoney(toNum(paymentsList[0].retentionPercentage))
+    : (targetBaseAmount > 0 ? roundMoney((sumRetAmt / targetBaseAmount) * 100) : 0);
 
   if (input.splitId != null) {
     await db.update(orderSplits).set({
@@ -1066,6 +1098,18 @@ export async function updateOrderPaymentMethod(
       tipAmount: sumTip.toFixed(2),
       updatedAt: new Date(),
     }).where(eq(orderSplits.id, input.splitId));
+    // Sincronizar propina y retención total acumulada en el pedido padre
+    const allSplits = await db
+      .select({ tipAmount: orderSplits.tipAmount, retentionAmount: orderSplits.retentionAmount })
+      .from(orderSplits)
+      .where(eq(orderSplits.orderId, orderId));
+    const orderTotalTip = roundMoney(allSplits.reduce((s, sp) => s + toNum(sp.tipAmount), 0));
+    const orderTotalRet = roundMoney(allSplits.reduce((s, sp) => s + toNum(sp.retentionAmount), 0));
+    await db.update(orders).set({
+      tipAmount: orderTotalTip.toFixed(2),
+      retentionAmount: orderTotalRet.toFixed(2),
+      updatedAt: new Date(),
+    }).where(eq(orders.id, orderId));
   } else {
     await db.update(orders).set({
       paymentMethod: primaryMethod,

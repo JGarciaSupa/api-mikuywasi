@@ -459,17 +459,20 @@ export async function getSessionTips(sessionIds: number[]) {
   const result = new Map<number, { totalTips: string; cashTips: string }>();
   if (sessionIds.length === 0) return result;
   const db = getTenantDb();
+  const signedTip = sql`CASE WHEN ${cashMovements.movementType} = 'income' THEN CAST(${cashMovements.tipAmount} AS DECIMAL) ELSE -CAST(${cashMovements.tipAmount} AS DECIMAL) END`;
   const rows = await db
     .select({
       sessionId: cashMovements.sessionId,
-      totalTips: sql<string>`COALESCE(SUM(${cashMovements.tipAmount}), 0)`,
-      cashTips: sql<string>`COALESCE(SUM(${cashMovements.tipAmount}) FILTER (WHERE ${cashMovements.isCash} IS TRUE), 0)`,
+      totalTips: sql<string>`COALESCE(SUM(${signedTip}), 0)`,
+      cashTips: sql<string>`COALESCE(SUM(${signedTip}) FILTER (WHERE ${cashMovements.isCash} IS TRUE), 0)`,
     })
     .from(cashMovements)
     .where(and(
       inArray(cashMovements.sessionId, sessionIds),
-      eq(cashMovements.movementType, 'income'),
-      notReversedIncomeSql({ id: cashMovements.id, sessionId: cashMovements.sessionId, orderId: cashMovements.orderId, splitId: cashMovements.splitId, reference: cashMovements.reference }),
+      sql`(
+        (${cashMovements.movementType} = 'income' AND ${notReversedIncomeSql({ id: cashMovements.id, sessionId: cashMovements.sessionId, orderId: cashMovements.orderId, splitId: cashMovements.splitId, reference: cashMovements.reference })})
+        OR (${cashMovements.movementType} = 'expense' AND ${cashMovements.reference} = 'cambio_forma_pago' AND CAST(${cashMovements.tipAmount} AS DECIMAL) > 0)
+      )`,
     ))
     .groupBy(cashMovements.sessionId);
   for (const r of rows) {
@@ -881,7 +884,7 @@ async function unreversedSaleIncomes(orderId: string | null, splitId: number | n
 // No lanza error: si el turno no existe/está cerrado, devuelve created=false (el pago no se bloquea).
 export async function recordOrderSaleIncome(
   orderId: string,
-  data: { amount: number; paymentMethod?: string | null; tipAmount?: number },
+  data: { amount: number; paymentMethod?: string | null; tipAmount?: number; reference?: string | null },
   actor?: AuditActor,
 ): Promise<{ created: boolean; reason?: string }> {
   const db = getTenantDb();
@@ -928,6 +931,7 @@ export async function recordOrderSaleIncome(
         retentionAmount: order.retentionAmount ?? '0.00',
         isCash,
         orderId,
+        reference: data.reference?.trim().slice(0, 50) || null,
         createdBy: actor?.userName ?? 'sistema',
       })
       .returning();
@@ -955,7 +959,7 @@ export async function recordOrderSaleIncome(
 // si el pedido ya tiene un ingreso a nivel pedido, no registra nada.
 export async function recordOrderMultiPaymentIncome(
   orderId: string,
-  lines: Array<{ amount: number; tipAmount?: number; paymentMethod: string; isCash: boolean; retentionPercentage: string; retentionAmount: string }>,
+  lines: Array<{ amount: number; tipAmount?: number; paymentMethod: string; isCash: boolean; retentionPercentage: string; retentionAmount: string; reference?: string | null }>,
   actor?: AuditActor,
 ): Promise<{ created: boolean; reason?: string }> {
   const db = getTenantDb();
@@ -995,6 +999,7 @@ export async function recordOrderMultiPaymentIncome(
           retentionAmount: line.retentionAmount,
           isCash: line.isCash,
           orderId,
+          reference: line.reference?.trim().slice(0, 50) || null,
           createdBy: actor?.userName ?? 'sistema',
         })
         .returning();
@@ -1132,6 +1137,7 @@ export async function recordSplitSaleIncome(
             isCash: sp.isCash,
             orderId: split.orderId,
             splitId,
+            reference: sp.reference?.trim().slice(0, 50) || null,
             createdBy: actor?.userName ?? 'sistema',
           })
           .returning();
@@ -1578,6 +1584,7 @@ type PaymentChangeLine = {
   isCash?: boolean;
   retentionPercentage?: string;
   retentionAmount?: string;
+  reference?: string | null;
 };
 
 // Turno donde se cobró la venta (o la cuenta) y sus ingresos en él. Las correcciones de cambios de
@@ -1677,6 +1684,7 @@ export async function updateOrderPaymentCashMovements(
           isCash,
           orderId,
           splitId,
+          reference: p.reference?.trim().slice(0, 50) || null,
           createdBy: actor?.userName ?? 'sistema',
         })
         .returning();
@@ -1723,8 +1731,24 @@ async function recordClosedSessionPaymentCorrection(
       splitId != null ? eq(orderPayments.splitId, splitId) : isNull(orderPayments.splitId),
     ));
   const outgoing = currentPayments.length > 0
-    ? currentPayments.map((p) => ({ amount: toNum(p.amount) + toNum(p.tipAmount), paymentMethod: p.paymentMethod, isCash: p.isCash }))
-    : previous.map((m) => ({ amount: toNum(m.amount), paymentMethod: m.paymentMethod, isCash: m.isCash ?? isCashMethod(m.paymentMethod) }));
+    ? currentPayments.map((p) => ({
+        baseAmount: toNum(p.amount),
+        tipAmount: toNum(p.tipAmount),
+        amount: toNum(p.amount) + toNum(p.tipAmount),
+        paymentMethod: p.paymentMethod,
+        isCash: p.isCash,
+      }))
+    : previous.map((m) => {
+        const tip = toNum(m.tipAmount);
+        const amt = toNum(m.amount);
+        return {
+          baseAmount: Math.max(0, amt - tip),
+          tipAmount: tip,
+          amount: amt,
+          paymentMethod: m.paymentMethod,
+          isCash: m.isCash ?? isCashMethod(m.paymentMethod),
+        };
+      });
   if (outgoing.length === 0) {
     throw new Error('No se encontraron los cobros de esta venta en el turno cerrado: no se puede corregir la forma de pago.');
   }
@@ -1734,11 +1758,14 @@ async function recordClosedSessionPaymentCorrection(
     throw new Error('El turno donde se cobró ya cerró: abre tu turno de caja en esta sucursal para registrar la corrección de la forma de pago.');
   }
 
+  // En turno cerrado el consumo facturado debe coincidir; la propina voluntaria sí puede agregarse o corregirse.
+  const previousBase = outgoing.reduce((acc, m) => acc + m.baseAmount, 0);
+  const newBase = payments.reduce((acc, p) => acc + toNum(p.amount), 0);
+  if (Math.abs(previousBase - newBase) > 0.01) {
+    throw new Error(`El turno donde se cobró ya cerró: el consumo base debe sumar lo mismo que la venta (S/ ${previousBase.toFixed(2)}).`);
+  }
   const previousTotal = outgoing.reduce((acc, m) => acc + m.amount, 0);
   const newTotal = payments.reduce((acc, p) => acc + toNum(p.amount) + toNum(p.tipAmount), 0);
-  if (Math.abs(previousTotal - newTotal) > 0.009) {
-    throw new Error(`El turno donde se cobró ya cerró: el nuevo reparto debe sumar lo mismo que se cobró (S/ ${previousTotal.toFixed(2)}).`);
-  }
 
   const [order] = await db
     .select({ trackingCode: orders.trackingCode, tableName: orders.tableName, deliveryType: orders.deliveryType })
@@ -1749,27 +1776,33 @@ async function recordClosedSessionPaymentCorrection(
     const rows = [
       ...outgoing.map((m) => ({
         movementType: 'expense' as const,
-        concept: `${base} — sale ${m.paymentMethod ?? 'sin método'}`,
+        concept: `${base} — sale ${m.paymentMethod ?? 'sin método'}${m.tipAmount > 0 ? ` (propina S/ ${round2(m.tipAmount)})` : ''}`,
         amount: round2(m.amount),
+        tipAmount: round2(m.tipAmount),
         paymentMethod: m.paymentMethod,
         isCash: m.isCash,
       })),
-      ...await Promise.all(payments.map(async (p) => ({
-        movementType: 'income' as const,
-        concept: `${base} — entra ${p.paymentMethod}`,
-        amount: round2(toNum(p.amount) + toNum(p.tipAmount)),
-        paymentMethod: p.paymentMethod,
-        isCash: p.isCash ?? await resolveIsCashByMethod(p.paymentMethodId, p.paymentMethod),
-      }))),
+      ...await Promise.all(payments.map(async (p) => {
+        const tipNum = toNum(p.tipAmount);
+        return {
+          movementType: 'income' as const,
+          concept: `${base} — entra ${p.paymentMethod}${tipNum > 0 ? ` (propina S/ ${round2(tipNum)})` : ''}`,
+          amount: round2(toNum(p.amount) + tipNum),
+          tipAmount: round2(tipNum),
+          paymentMethod: p.paymentMethod,
+          isCash: p.isCash ?? await resolveIsCashByMethod(p.paymentMethodId, p.paymentMethod),
+        };
+      })),
     ];
 
-    // Las propinas siguen en el turno original: aquí solo se corrige el medio de pago
+    // Se registra el tipAmount real en egreso (propina anterior) e ingreso (propina nueva)
+    // para que el turno actual refleje el ajuste neto de propinas (Efectivo vs Digital).
     const inserted = await tx.insert(cashMovements).values(rows.map((r) => ({
       sessionId: current.id,
       movementType: r.movementType,
       concept: r.concept,
       amount: r.amount,
-      tipAmount: round2(0),
+      tipAmount: r.tipAmount,
       paymentMethod: r.paymentMethod,
       isCash: r.isCash,
       orderId,
@@ -1789,7 +1822,7 @@ async function recordClosedSessionPaymentCorrection(
       userName: actor?.userName,
       module: 'caja',
       description: `Cambio de forma de pago de la venta ${orderId} cobrada en el turno cerrado ${closedSession.code}: `
-        + `corrección en el turno ${current.code} (S/ ${previousTotal.toFixed(2)}), autorizada por el usuario ${authorizedById}`,
+        + `corrección en el turno ${current.code} (antes S/ ${previousTotal.toFixed(2)} ➔ nuevo S/ ${newTotal.toFixed(2)}), autorizada por el usuario ${authorizedById}`,
     });
   });
 

@@ -446,11 +446,24 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
   const otherGroups = byMethod.filter((g) => !g.isCash);
   const pending = validDocs.filter((d) => d.paymentPending);
 
+  // Propinas descontadas por egresos de cambio de forma de pago de turnos cerrados
+  const paymentChangeOutTips = round2(
+    movements
+      .filter(({ movement: m }) =>
+        m.movementType === 'expense' &&
+        m.reference === 'cambio_forma_pago' &&
+        toNum(m.tipAmount) > 0 &&
+        matchesUser(userOf(null, null, m.createdBy)),
+      )
+      .reduce((acc, { movement: m }) => acc + toNum(m.tipAmount), 0),
+  );
+  const netTips = round2(sum(byMethod, (g) => g.tips) - paymentChangeOutTips);
+
   const summary = {
     collected: sum(byMethod, (g) => g.amount),
     collectedCash: sum(cashGroups, (g) => g.amount),
     collectedOther: sum(otherGroups, (g) => g.amount),
-    tips: sum(byMethod, (g) => g.tips),
+    tips: netTips,
     // Cobrado sin propinas (lo que corresponde a ventas)
     collectedSales: round2(sum(byMethod, (g) => g.amount) - sum(byMethod, (g) => g.tips)),
     retention: sum(byMethod, (g) => g.retention),
