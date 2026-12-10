@@ -64,6 +64,9 @@ export const customerTaxProfiles = pgTable('customer_tax_profiles', {
 	documentNumber: varchar('document_number', { length: 20 }).notNull(),
 	legalName: varchar('legal_name', { length: 200 }),
 	taxAddress: text('tax_address'),
+	// Contacto editable desde Clientes → Facturados (el correo se usa para enviar el comprobante)
+	email: varchar('email', { length: 150 }),
+	phone: varchar('phone', { length: 30 }),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({

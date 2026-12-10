@@ -224,3 +224,24 @@ Cada egreso `reference = 'reverso'` anula el cobro **más antiguo** aún vigente
 
 `branches.require_own_shift_to_order` (migración tenant `0106`, default `true`; se edita con `PATCH /branches/:id` → `requireOwnShiftToOrder`).
 Con la opción encendida, `POST /waiter/orders` responde **409** `{ code: 'OWN_SHIFT_REQUIRED' }` si quien crea el pedido tiene `caja.abrir_sesion` y **no** tiene su propio turno abierto en la sucursal: su venta caería en el turno de otro cajero. Los mozos (sin ese permiso) siguen comandando con el turno abierto de la sucursal, como antes. Apagada, vale la regla anterior (cualquier turno abierto de la sucursal).
+
+## Correcciones de turno (auditadas)
+
+### PATCH `/api/cash/sessions/:id/correction` — permiso `caja.corregir_turno`
+Corrige el fondo inicial de un turno abierto o cerrado y, si está cerrado, el efectivo contado. Recalcula
+`expectedBalance` (fondo + cobros en efectivo − egresos en efectivo), `difference` y la fila "Efectivo" de
+`closingBreakdown`. Body: `{ openingBalance?, openingBalanceForeign?, countedCash?, reason }` (motivo de 5 a 300
+caracteres, al menos un monto). Escribe `audit_log` (ADJUST) con antes, después y motivo.
+
+### POST `/api/cash/sessions/:id/reopen` — permiso `caja.reabrir_turno`
+Reabre un turno cerrado solo si es el **último de su caja**, la caja no tiene otro turno abierto y el cajero no
+queda en dos turnos sin `caja.turnos_multiples`. Limpia `closedAt`, `closedBy`, `closingBalance`, `difference` y
+`closingBreakdown` (el cierre anterior queda en `audit_log`). Body: `{ reason }`.
+
+## Tipo de cambio SUNAT
+
+### GET `/api/exchange-rates/sunat?fecha=AAAA-MM-DD`
+Solo lectura. Tipo de cambio oficial SUNAT (sin fecha = hoy en Lima):
+`{ fecha, fechaPublicacion, compra, venta, exacto, fuente }`. Fuente: Facturacion-API `GET /api/tipo-cambio`
+(`RUC_API_URL`); si no responde, el TXT público de SUNAT del día. 404 si no hay dato. El admin lo usa para
+precargar el "tipo de cambio oficial" al abrir turno (editable) y en "Traer de SUNAT" de Tipos de Cambio.

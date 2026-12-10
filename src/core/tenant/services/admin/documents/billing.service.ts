@@ -33,6 +33,7 @@ import { resolveFacturadorConfig } from '../../../../../utils/resolve-facturador
 import { emitirComprobante, emitirNotaCredito, obtenerEmpresa, obtenerPdfBuffer, diagnosticarEmision, type CodigoMotivoNC } from '../../../../../utils/facturador-client';
 import { getActiveSessionForUser, getActiveSessionForUserInBranch, reverseOrderSaleMovement, reverseSplitSaleIncome } from './cash.service';
 import { authorizeVoid } from './void-authorizations.service';
+import { rememberTaxProfileFromDocument } from './tax-profiles.service';
 import { syncOrderPaymentStatus } from './order-splits.service';
 import { writeAuditLog } from '../warehouse/shared/audit.service';
 import type { AuditActor } from '../warehouse/types';
@@ -1099,6 +1100,9 @@ export async function createDocument(input: CreateDocumentInput) {
     return { docId: doc.id, isActiveFacturacion: series.isActiveFacturacion };
   });
 
+  // Directorio de clientes facturados: se guarda aunque los datos se hayan escrito a mano
+  await rememberTaxProfileFromDocument({ buyerDocType, buyerDocNumber, buyerName, buyerAddress: input.buyerAddress, buyerEmail: input.buyerEmail });
+
   // Emisión electrónica SUNAT (fuera de la transacción — el correlativo ya está consumido)
   if (isActiveFacturacion && (input.documentType === 'factura' || input.documentType === 'boleta')) {
     const [savedDoc] = await db
@@ -1711,6 +1715,7 @@ export async function correctAndRetryDocument(id: number, buyer: BuyerCorrection
     .where(eq(billingDocuments.id, id));
 
   const [corrected] = await db.select().from(billingDocuments).where(eq(billingDocuments.id, id));
+  await rememberTaxProfileFromDocument(corrected);
   const lines = await db.select().from(billingDocumentLines).where(eq(billingDocumentLines.documentId, id));
 
   const taxRate = toNum(corrected.taxRate);

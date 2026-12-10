@@ -104,6 +104,8 @@ export const RBAC_ACTIONS: SeedAction[] = [
       { code: 'caja.configurar_tipo_cambio', name: 'Configurar tipo de cambio', description: 'Administrar el tipo de cambio de las divisas.', order: 7 },
       { code: 'caja.ver_todos_turnos', name: 'Ver todos los turnos', description: 'Ver los turnos generados', order: 8 },
       { code: 'caja.turnos_multiples', name: 'Abrir turnos en varias cajas', description: 'Estar a la vez en el turno de varias cajas (uno por caja).', order: 9 },
+      { code: 'caja.corregir_turno', name: 'Corregir turno', description: 'Corregir el fondo inicial o el efectivo contado de un turno (abierto o cerrado). Queda auditado con motivo.', order: 10 },
+      { code: 'caja.reabrir_turno', name: 'Reabrir turno', description: 'Reabrir el último turno cerrado de una caja (si la caja no tiene otro turno abierto). Queda auditado con motivo.', order: 11 },
     ],
   },
   {

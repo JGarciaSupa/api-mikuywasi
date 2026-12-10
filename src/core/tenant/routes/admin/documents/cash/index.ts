@@ -10,6 +10,7 @@ import {
   getCashReportExportController,
 } from '../../../../controllers/admin/documents/cash-reports.controller';
 import { getCashSessionLiquidationController, getCashierLiquidationController } from '../../../../controllers/admin/documents/cash-liquidation.controller';
+import { correctCashSessionController, reopenCashSessionController } from '../../../../controllers/admin/documents/cash-session-corrections.controller';
 
 const routes = new Hono();
 
@@ -37,6 +38,8 @@ routes.get('/sessions/:id', cash.getCashSessionById);
 routes.get('/sessions/:id/liquidation', getCashSessionLiquidationController);
 routes.get('/liquidation/cashier', getCashierLiquidationController);
 routes.post('/sessions/:id/close', cash.closeCashSession);
+routes.patch('/sessions/:id/correction', requirePermission('caja', 'caja.corregir_turno'), correctCashSessionController);
+routes.post('/sessions/:id/reopen', requirePermission('caja', 'caja.reabrir_turno'), reopenCashSessionController);
 routes.get('/sessions/:id/close-count', cash.getCloseCountSummary);
 routes.post('/sessions/:id/close/verify-authorization', cash.verifyCloseAuthorization);
 routes.post('/sessions/:id/email-report', requirePermission('caja', 'caja.cerrar_sesion'), cash.emailCloseReport);

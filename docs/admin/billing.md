@@ -211,3 +211,12 @@ Los importes van como número con dos decimales. En una nota de crédito, `refDa
   - En ambiente `beta` responde limpiamente `outcome: 'unsupported'` sin error.
 - `POST /billing/documents/:id/retry`: antes de reenviar (`sendBill`), consulta automáticamente en SUNAT Producción para evitar duplicar ventas o provocar código `1033`; además valida el plazo legal SUNAT (`3` días Facturas/NC, `7` días Boletas) antes de reenviar cuando SUNAT confirma que el documento no existe.
 - `POST /billing/documents/reconcile-pending` (requiere `facturacion.emitir`, body `{ branchId?, limit? }`): concilia en lote los comprobantes pendientes recuperables del tenant actual con concurrencia acotada (`2`), lock por documento y circuit breaker tras `3` fallos consecutivos de red/timeout. La lógica vive desacoplada en `sunat-reconcile.service.ts` con el hook `enqueueSunatReconcile` (`no-op` en B1) listo para conectar B2–B4 sin tocar `billing.service.ts`.
+
+
+## Clientes facturados (`/api/tax-profiles`)
+- Al emitir o corregir un comprobante con documento identificable (no `00000000`), la API guarda el cliente en
+  `customer_tax_profiles` aunque el cajero haya escrito los datos a mano. Nunca pisa datos guardados: solo
+  completa los vacíos. La tarea de despliegue `0007_clientes_facturados_desde_comprobantes` completa el
+  directorio con los comprobantes ya emitidos.
+- `PATCH /api/tax-profiles/:id` — edita `legalName`, `taxAddress`, `email`, `phone` (el documento no cambia).
+  Los comprobantes ya emitidos no cambian (guardan su propia copia del comprador).

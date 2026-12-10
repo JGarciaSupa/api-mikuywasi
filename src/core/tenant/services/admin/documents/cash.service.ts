@@ -108,7 +108,7 @@ type TxClient = Parameters<Parameters<ReturnType<typeof getTenantDb>['transactio
 // totalIncome/totalExpense = todos los métodos (cifras de negocio);
 // expectedBalance = SOLO EFECTIVO (apertura + ingresos efectivo - egresos efectivo),
 // para que el arqueo físico cuadre con el conteo de billetes.
-async function recomputeSessionTotals(tx: TxClient, sessionId: number) {
+export async function recomputeSessionTotals(tx: TxClient, sessionId: number) {
   const [session] = await tx.select().from(cashSessions).where(eq(cashSessions.id, sessionId));
   if (!session) return null;
   const movements = await tx.select().from(cashMovements).where(eq(cashMovements.sessionId, sessionId));
@@ -655,7 +655,7 @@ async function joinCashSession(
 type CashSessionRow = typeof cashSessions.$inferSelect;
 
 /** El usuario (cajero del turno) tiene el permiso. rol_admin siempre lo tiene. */
-async function userHasPermission(userId: number, code: string) {
+export async function userHasPermission(userId: number, code: string) {
   const { roleCode, permissions } = await buildPermissionsForUser(userId);
   if (roleCode === 'rol_admin') return true;
   const [actionCode] = code.split('.');
