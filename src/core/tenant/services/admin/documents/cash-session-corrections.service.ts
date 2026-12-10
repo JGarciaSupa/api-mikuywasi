@@ -15,7 +15,7 @@ const round2 = (n: number) => (Math.round((n + Number.EPSILON) * 100) / 100).toF
 
 function assertReason(reason: string | undefined) {
   const r = reason?.trim() ?? '';
-  if (r.length < 5) throw new BusinessRuleError('Indica el motivo de la corrección (mínimo 5 caracteres)');
+  if (r.length < 5) throw new BusinessRuleError('Indica el motivo (mínimo 5 caracteres)');
   if (r.length > 300) throw new BusinessRuleError('El motivo admite como máximo 300 caracteres');
   return r;
 }
