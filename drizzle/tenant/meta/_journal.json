@@ -876,6 +876,13 @@
       "when": 1797160000000,
       "tag": "0124_customer_tax_doc_credit",
       "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1797170000000,
+      "tag": "0125_reservations_waitlist",
+      "breakpoints": true
     }
   ]
 }

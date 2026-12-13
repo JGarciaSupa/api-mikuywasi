@@ -252,6 +252,18 @@ export const RBAC_ACTIONS: SeedAction[] = [
       { code: 'cxc.anular_abono', name: 'Revertir abonos de CxC', description: 'Revertir un abono registrado restaurando la deuda del cliente y generando reverso en caja.', order: 5 },
     ],
   },
+  {
+    code: 'reservas',
+    name: 'Reservas y Lista de Espera',
+    description: 'Libro de reservas de mesas, señas/anticipos vinculados y lista de espera en recepción.',
+    icon: 'CalendarCheck',
+    order: 12,
+    subActions: [
+      { code: 'reservas.ver', name: 'Ver reservas y lista de espera', description: 'Consultar el libro diario de reservas, disponibilidad de mesas y cola de espera.', order: 1 },
+      { code: 'reservas.gestionar', name: 'Gestionar reservas y waitlist', description: 'Crear, editar, confirmar, sentar clientes (check-in) y gestionar la lista de espera.', order: 2 },
+      { code: 'reservas.cancelar', name: 'Cancelar reservas o marcar no-show', description: 'Cancelar reservas existentes o marcar inasistencia (no-show) liberando la mesa.', order: 3 },
+    ],
+  },
 ];
 
 // Entra al catálogo, pero ningún rol base lo trae. Gerencia lo marca en su rol.
@@ -300,6 +312,9 @@ export const RBAC_ROLES: SeedRole[] = [
       'cxc.ver',
       'cxc.vender_credito',
       'cxc.registrar_abono',
+      'reservas.ver',
+      'reservas.gestionar',
+      'reservas.cancelar',
       'caja.ver_contabilidad',
       'caja.turnos_multiples',
       'mozo.ver_todas_mesas',
@@ -332,6 +347,7 @@ export const RBAC_ROLES: SeedRole[] = [
       'pedidos.ver_lista',
       'pedidos.ver_detalle',
       'pedidos.mover_mesa',
+      'reservas.ver',
     ],
   },
   {
@@ -349,6 +365,9 @@ export const RBAC_ROLES: SeedRole[] = [
       'pedidos.ver_detalle',
       'pedidos.mover_mesa',
       'pedidos.operar_otros',
+      'reservas.ver',
+      'reservas.gestionar',
+      'reservas.cancelar',
     ],
   },
   {

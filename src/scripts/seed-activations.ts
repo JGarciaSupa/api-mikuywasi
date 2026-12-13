@@ -322,6 +322,17 @@ const activationsData = [
 		order: 11,
 		isActive: true,
 		module: "caja_chica"
+	},
+	{
+		id: 28,
+		code: "ENABLE_RESERVATIONS",
+		name: "Habilitar módulo de Reservas y Lista de Espera",
+		description: "Permite gestionar el libro de reservas de mesas, señas/anticipos vinculados y lista de espera en recepción.",
+		category: "Caja",
+		defaultEnabled: false,
+		order: 4,
+		isActive: true,
+		module: "caja_chica"
 	}
 ];
 
