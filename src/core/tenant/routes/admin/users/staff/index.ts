@@ -9,8 +9,10 @@ import {
   getStaffListController,
   createStaffController,
   updateStaffController,
-  deleteStaffController
+  deleteStaffController,
+  updateStaffPosPinController,
 } from '../../../../controllers/admin/users/staff.controller';
+import { hasPermission } from '@/utils/permissions';
 import {
   getUserReportSummaryController,
   getUserReportRankingController,
@@ -30,6 +32,14 @@ routes.get('/reports/ranking', requirePermission('administracion', 'administraci
 routes.get('/', validateStaffQuery, getStaffListController);
 routes.post('/', canManageStaff, validateCreateStaff, createStaffController);
 routes.patch('/:id', canManageStaff, validateUpdateStaff, updateStaffController);
+routes.patch('/:id/pos-pin', async (c, next) => {
+  const id = parseInt(c.req.param('id') ?? '', 10);
+  const payload = c.get('jwtPayload');
+  if (payload?.userId === id || hasPermission(c, 'administracion.gestionar_personal')) {
+    return next();
+  }
+  return c.json({ success: false, message: 'No tienes permisos para configurar este PIN' }, 403);
+}, updateStaffPosPinController);
 routes.delete('/:id', canManageStaff, deleteStaffController);
 
 export default routes;

@@ -62,3 +62,24 @@ export const deleteStaffController = async (c: Context) => {
     return c.json({ success: false, message: safeMessage(error, 'Error al eliminar el usuario') }, 400);
   }
 };
+
+export const updateStaffPosPinController = async (c: Context) => {
+  try {
+    const id = parseInt(c.req.param('id') ?? '', 10);
+    if (isNaN(id)) return c.json({ success: false, message: 'ID de usuario inválido' }, 400);
+    const payload = c.get('jwtPayload');
+    const body = await c.req.json().catch(() => ({}));
+    const pin = body?.pin === undefined ? null : (body.pin === null ? null : String(body.pin));
+    const result = await staffService.updateStaffPosPin(id, pin, {
+      roleCode: payload?.role ?? null,
+      userId: payload?.userId,
+    });
+    return c.json({
+      success: true,
+      message: result.hasPosPin ? 'PIN rápido de POS actualizado' : 'PIN rápido de POS eliminado',
+      data: result,
+    });
+  } catch (error: any) {
+    return c.json({ success: false, message: safeMessage(error, 'Error al actualizar el PIN de POS') }, 400);
+  }
+};

@@ -67,7 +67,7 @@ export async function getTableById(id: number) {
 /**
  * Crear una nueva mesa con slug autogenerado y reintentos en caso de colisión
  */
-export async function createTable(data: { name: string; branchId: number; capacity?: number; shape?: 'square' | 'round'; salonId: string }) {
+export async function createTable(data: { name: string; branchId: number; capacity?: number; shape?: 'square' | 'round'; salonId: string; minConsumption?: number | null }) {
   const db = getTenantDb();
   const branchId = data.branchId;
 
@@ -89,6 +89,7 @@ export async function createTable(data: { name: string; branchId: number; capaci
         capacity: data.capacity ?? 1,
         shape: data.shape ?? 'square',
         salonId: data.salonId,
+        minConsumption: data.minConsumption != null && data.minConsumption > 0 ? data.minConsumption.toFixed(2) : null,
       }).returning();
 
       return newTable;
@@ -113,7 +114,7 @@ export async function createTable(data: { name: string; branchId: number; capaci
 /**
  * Actualizar una mesa existente
  */
-export async function updateTable(id: number, data: { name: string; capacity?: number; shape?: 'square' | 'round'; salonId?: string | null }) {
+export async function updateTable(id: number, data: { name: string; capacity?: number; shape?: 'square' | 'round'; salonId?: string | null; minConsumption?: number | null }) {
   const db = getTenantDb();
 
   if (data.salonId === null) {
@@ -127,10 +128,16 @@ export async function updateTable(id: number, data: { name: string; capacity?: n
     await assertSalonInBranch(data.salonId, table.branchId);
   }
 
+  const { minConsumption, ...rest } = data;
+  const setData: Record<string, unknown> = { ...rest, updatedAt: new Date() };
+  if (minConsumption !== undefined) {
+    setData.minConsumption = minConsumption != null && minConsumption > 0 ? minConsumption.toFixed(2) : null;
+  }
+
   try {
     const [updatedTable] = await db
       .update(tables)
-      .set({ ...data, updatedAt: new Date() })
+      .set(setData)
       .where(eq(tables.id, id))
       .returning();
     return updatedTable;

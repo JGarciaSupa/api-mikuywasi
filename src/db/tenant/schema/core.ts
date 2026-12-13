@@ -159,6 +159,9 @@ export const users = pgTable('users', {
 	id: serial('id').primaryKey(),
 	username: varchar('username', { length: 50 }).notNull().unique(),
 	password: varchar('password', { length: 255 }).notNull(),
+	// PIN rápido de autorización táctil en POS (4-6 dígitos, hash bcrypt). Nullable = no configurado.
+	posPinHash: varchar('pos_pin_hash', { length: 255 }),
+	posPinUpdatedAt: timestamp('pos_pin_updated_at', { withTimezone: true }),
 	name: varchar('name', { length: 255 }).notNull(),
 	image: text('image'),
 	// Borrado lógico: null = activo. Un usuario "eliminado" conserva su fila
@@ -251,6 +254,8 @@ export const salons = pgTable('salons', {
 	id: uuid('id').primaryKey().defaultRandom(),
 	branchId: integer('branch_id').notNull().references(() => branches.id, { onDelete: 'cascade' }),
 	name: varchar('name', { length: 100 }).notNull(), // Ej: 'Terraza', 'Salón Principal'
+	// Consumo mínimo sugerido/exigido por defecto para las mesas de este salón (ej. Box VIP / Terraza).
+	minConsumption: decimal('min_consumption', { precision: 10, scale: 2 }),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
@@ -273,6 +278,8 @@ export const tables = pgTable('restaurant_tables', {
 	statusCode: varchar('status_code', { length: 50 }).default('available').notNull(),
 	statusUpdatedAt: timestamp('status_updated_at', { withTimezone: true }).defaultNow(),
 	currentReservationNote: varchar('current_reservation_note', { length: 255 }),
+	// Consumo mínimo específico de esta mesa (si está definido, sobreescribe al del salón).
+	minConsumption: decimal('min_consumption', { precision: 10, scale: 2 }),
 	// Juntar mesas físicas antes de consumir: si está seteado, esta mesa está unida a la mesa principal.
 	parentTableId: integer('parent_table_id'),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),

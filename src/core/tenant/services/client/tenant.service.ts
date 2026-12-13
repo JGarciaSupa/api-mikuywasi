@@ -1,5 +1,5 @@
 import { priceOrderItemExtras } from '../shared/extras-pricing.service';
-import { brands, banners, socialLinks, categories, products, tables, paymentMethods, orders, orderItems, orderItemExtras, productExtras, recipes, recipeLines, items, branches, branchRecipeAreas, stockSnapshot, storageAreas, productSalesChannelPrices, salesChannels, users } from '../../../../db/tenant/schema';
+import { brands, banners, socialLinks, categories, products, salons, tables, paymentMethods, orders, orderItems, orderItemExtras, productExtras, recipes, recipeLines, items, branches, branchRecipeAreas, stockSnapshot, storageAreas, productSalesChannelPrices, salesChannels, users } from '../../../../db/tenant/schema';
 import { fetchItemWithUnits } from '../admin/warehouse/shared/item-select';
 import { toLedgerQty } from '../admin/warehouse/shared/units';
 import { eq, and, or, isNull, inArray, isNotNull, sql } from 'drizzle-orm';
@@ -288,6 +288,11 @@ export const getWaiterTablesStatus = async (branchId?: number) => {
     ? await db.select().from(tables).where(eq(tables.branchId, branchId)).orderBy(tables.name)
     : await db.select().from(tables).orderBy(tables.name);
 
+  const allSalons = branchId
+    ? await db.select({ id: salons.id, minConsumption: salons.minConsumption }).from(salons).where(eq(salons.branchId, branchId))
+    : await db.select({ id: salons.id, minConsumption: salons.minConsumption }).from(salons);
+  const salonMinMap = new Map<string, string | null>(allSalons.map((s) => [s.id, s.minConsumption]));
+
   const activeDineInConditions = [
     eq(orders.deliveryType, 'dine_in'),
     isNotNull(orders.tableId),
@@ -339,8 +344,11 @@ export const getWaiterTablesStatus = async (branchId?: number) => {
   return allTables.map((table) => {
     const activeOrder = activeByTableId.get(table.id) ?? null;
     const s = statusesMap.get(table.statusCode) || defaultStatus;
+    const rawMin = table.minConsumption ?? (table.salonId ? salonMinMap.get(table.salonId) ?? null : null);
+    const effectiveMinConsumption = rawMin != null && Number(rawMin) > 0 ? Number(rawMin) : null;
     return {
       ...table,
+      effectiveMinConsumption,
       status: {
         code: s.code,
         name: s.name,
@@ -613,6 +621,10 @@ export const createOrder = async (
           orderFor: orderData.orderFor ?? null,
           deliveryType: orderData.deliveryType,
           deliveryInfo: orderData.deliveryInfo,
+          deliveryZoneId: orderData.deliveryZoneId ?? null,
+          isScheduled: Boolean(orderData.isScheduled && orderData.scheduledFor),
+          scheduledFor: orderData.isScheduled && orderData.scheduledFor ? new Date(orderData.scheduledFor) : null,
+          scheduleLeadMinutes: orderData.scheduleLeadMinutes ?? 30,
           salesChannelId: resolvedSalesChannelId ?? null,
           salesChannelName: salesChannelRow?.name ?? null,
           tableId: orderData.tableId,

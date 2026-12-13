@@ -897,6 +897,13 @@
       "when": 1797190000000,
       "tag": "0127_table_grouping",
       "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1797200000000,
+      "tag": "0128_pos_security_quick_cash",
+      "breakpoints": true
     }
   ]
 }

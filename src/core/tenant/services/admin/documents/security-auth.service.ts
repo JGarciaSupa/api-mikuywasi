@@ -20,7 +20,7 @@ export async function authorizeByPassword(
   const hasDeny = sql`EXISTS (SELECT 1 FROM user_permission_overrides upo JOIN permissions_catalog pc ON pc.id = upo.perm_catalog_id WHERE upo.user_id = ${users.id} AND upo.type = 'deny' AND pc.sub_action_code = ${subActionCode})`;
 
   const candidates = await db
-    .selectDistinct({ id: users.id, password: users.password })
+    .selectDistinct({ id: users.id, password: users.password, posPinHash: users.posPinHash })
     .from(users)
     .innerJoin(userRoles, eq(userRoles.userId, users.id))
     .innerJoin(roles, and(eq(roles.id, userRoles.roleId), eq(roles.isActive, true)))
@@ -36,13 +36,30 @@ export async function authorizeByPassword(
   // podría funcionar; se distingue de "contraseña incorrecta" para no confundir al operador.
   if (candidates.length === 0) {
     throw new Error(
-      'No hay ningún usuario autorizado para esta acción. Otorga el permiso del módulo "Seguridad" a un rol (o usa la contraseña de un administrador).',
+      'No hay ningún usuario autorizado para esta acción. Otorga el permiso del módulo "Seguridad" a un rol (o usa la contraseña/PIN de un administrador).',
     );
   }
 
   const pwd = (password ?? '').trim();
   if (!pwd) return null;
 
+  const isPinFormat = /^\d{4,6}$/.test(pwd);
+
+  // 1) Si el secreto tiene formato de PIN rápido (4-6 dígitos), probamos primero contra posPinHash
+  if (isPinFormat) {
+    for (const u of candidates) {
+      if (!u.posPinHash) continue;
+      let ok = false;
+      try {
+        ok = await Bun.password.verify(pwd, u.posPinHash, 'bcrypt');
+      } catch {
+        ok = false;
+      }
+      if (ok) return { userId: u.id };
+    }
+  }
+
+  // 2) Fallback / modo estándar: validar contra la contraseña completa del usuario
   for (const u of candidates) {
     // Usuarios sin contraseña bcrypt (nula/vacía) no pueden autorizar; se omiten sin romper.
     if (!u.password) continue;

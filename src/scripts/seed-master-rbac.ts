@@ -220,6 +220,8 @@ export const RBAC_ACTIONS: SeedAction[] = [
       { code: 'seguridad.descuento_sin_contrasena', name: 'Aplicar descuentos sin contraseña de supervisor', description: 'Aplica descuentos sin escribir la contraseña de un supervisor (gerente).', order: 10 },
       { code: 'seguridad.autorizar_reimprimir_comanda', name: 'Autorizar reimpresión de comandas', description: 'Su contraseña autoriza la reimpresión física de comandas en cocina/bar.', order: 11 },
       { code: 'seguridad.reimprimir_comanda_sin_contrasena', name: 'Reimprimir comandas sin contraseña de supervisor', description: 'Reimprime comandas físicas sin escribir la contraseña de un supervisor (gerente).', order: 12 },
+      { code: 'seguridad.autorizar_reimprimir_comprobante', name: 'Autorizar reimpresión de comprobantes', description: 'Su PIN o contraseña autoriza la reimpresión de Boletas, Facturas y Tickets ya emitidos.', order: 13 },
+      { code: 'seguridad.exonerar_consumo_minimo', name: 'Exonerar consumo mínimo de mesa', description: 'Su PIN o contraseña autoriza cobrar una mesa por debajo de su consumo mínimo configurado.', order: 14 },
     ],
   },
   {

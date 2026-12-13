@@ -102,6 +102,7 @@ export const billingDocuments = pgTable('billing_documents', {
 	voidedTicket: varchar('voided_ticket', { length: 60 }),
 	voidedSunatStatus: varchar('voided_sunat_status', { length: 20 }),
 	voidedBy: varchar('voided_by', { length: 100 }), // usuario que anuló (mismo criterio que created_by)
+	reprintCount: integer('reprint_count').notNull().default(0),
 	createdBy: varchar('created_by', { length: 100 }),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
@@ -160,6 +161,24 @@ export const voidAuthorizations = pgTable('void_authorizations', {
 	requestTokenHashUnique: uniqueIndex('void_authorizations_request_token_hash_idx').on(table.requestTokenHash),
 	orderIdx: index('void_authorizations_order_idx').on(table.orderId),
 	documentIdx: index('void_authorizations_document_idx').on(table.documentId),
+}));
+
+// Auditoría de reimpresiones de comprobantes de venta (Boleta / Factura / Ticket).
+export const billingDocumentReprints = pgTable('billing_document_reprints', {
+	id: serial('id').primaryKey(),
+	branchId: integer('branch_id').notNull().references(() => branches.id, { onDelete: 'cascade' }),
+	billingDocumentId: integer('billing_document_id').notNull().references(() => billingDocuments.id, { onDelete: 'cascade' }),
+	orderId: varchar('order_id', { length: 12 }).references(() => orders.id, { onDelete: 'set null' }),
+	documentNumber: varchar('document_number', { length: 40 }).notNull(),
+	copyNumber: integer('copy_number').notNull(),
+	channel: varchar('channel', { length: 20 }).notNull().default('thermal'), // 'thermal' | 'pdf'
+	reason: varchar('reason', { length: 250 }),
+	reprintedById: integer('reprinted_by_id').references(() => users.id, { onDelete: 'set null' }),
+	authorizedById: integer('authorized_by_id').references(() => users.id, { onDelete: 'set null' }),
+	reprintedAt: timestamp('reprinted_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+	branchDateIdx: index('billing_doc_reprints_branch_date_idx').on(table.branchId, table.reprintedAt),
+	docIdx: index('billing_doc_reprints_doc_idx').on(table.billingDocumentId),
 }));
 
 // ── Relations Billing ────────────────────────────────────────────────────────

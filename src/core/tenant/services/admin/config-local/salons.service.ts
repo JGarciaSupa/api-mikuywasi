@@ -25,11 +25,12 @@ export async function getSalonById(id: string) {
 /**
  * Crear un nuevo salón
  */
-export async function createSalon(data: { name: string; branchId: number }) {
+export async function createSalon(data: { name: string; branchId: number; minConsumption?: number | null }) {
   const db = getTenantDb();
   const [newSalon] = await db.insert(salons).values({
     name: data.name,
     branchId: data.branchId,
+    minConsumption: data.minConsumption != null && data.minConsumption > 0 ? data.minConsumption.toFixed(2) : null,
   }).returning();
   return newSalon;
 }
@@ -37,11 +38,18 @@ export async function createSalon(data: { name: string; branchId: number }) {
 /**
  * Actualizar un salón existente
  */
-export async function updateSalon(id: string, data: { name: string }) {
+export async function updateSalon(id: string, data: { name: string; minConsumption?: number | null }) {
   const db = getTenantDb();
+  const setData: Record<string, unknown> = {
+    name: data.name,
+    updatedAt: new Date(),
+  };
+  if (data.minConsumption !== undefined) {
+    setData.minConsumption = data.minConsumption != null && data.minConsumption > 0 ? data.minConsumption.toFixed(2) : null;
+  }
   const [updatedSalon] = await db
     .update(salons)
-    .set({ ...data, updatedAt: new Date() })
+    .set(setData)
     .where(eq(salons.id, id))
     .returning();
   return updatedSalon;
