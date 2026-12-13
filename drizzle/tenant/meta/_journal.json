@@ -883,6 +883,20 @@
       "when": 1797170000000,
       "tag": "0125_reservations_waitlist",
       "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1797180000000,
+      "tag": "0126_salon_pro",
+      "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1797190000000,
+      "tag": "0127_table_grouping",
+      "breakpoints": true
     }
   ]
 }

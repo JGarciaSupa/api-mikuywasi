@@ -7,7 +7,9 @@ import {
   getTableById,
   updateTable,
   updateTablePosition,
-  updateTableStatus
+  updateTableStatus,
+  groupTables,
+  ungroupTables,
 } from '../../../services/admin/config-local/tables.service';
 import { getAllTableStatuses } from '@/core/master/services/table-statuses.service';
 import { bulkCreateTables } from '../../../services/admin/config-local/tables-bulk.service';
@@ -203,6 +205,28 @@ export const updateTableStatusController = async (c: Context) => {
       success: false,
       message: safeMessage(error, 'Error al actualizar el estado de la mesa')
     }, 400);
+  }
+};
+
+export const groupTablesController = async (c: Context) => {
+  try {
+    const id = Number(c.req.param('id'));
+    const body = await c.req.json();
+    const childTableIds = Array.isArray(body.childTableIds) ? body.childTableIds.map(Number) : [];
+    const data = await groupTables(id, childTableIds);
+    return c.json({ success: true, message: 'Mesas juntadas físicamente', data });
+  } catch (error: any) {
+    return c.json({ success: false, message: safeMessage(error, 'Error al juntar mesas') }, 400);
+  }
+};
+
+export const ungroupTablesController = async (c: Context) => {
+  try {
+    const id = Number(c.req.param('id'));
+    const data = await ungroupTables(id);
+    return c.json({ success: true, message: 'Mesas separadas', data });
+  } catch (error: any) {
+    return c.json({ success: false, message: safeMessage(error, 'Error al separar mesas') }, 400);
   }
 };
 

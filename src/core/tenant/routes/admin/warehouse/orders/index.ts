@@ -37,6 +37,13 @@ import {
 } from '../../../../controllers/admin/documents/order-transfer.controller';
 import { moveOrderToTableController } from '../../../../controllers/admin/documents/order-move.controller';
 import {
+  mergeOrdersController,
+  changeOrderWaiterController,
+  updateOrderItemCourseController,
+  fireOrderItemsController,
+  authorizeMinConsumptionWaiverController,
+} from '../../../../controllers/admin/documents/order-salon-pro.controller';
+import {
   getOrdersReportSummaryController,
   getOrdersReportBreakdownController,
   getOrdersReportProductsController,
@@ -69,6 +76,11 @@ routes.get('/transferable', requirePermission('pedidos', 'pedidos.transferir'), 
 routes.post('/:id/transfer', requirePermission('pedidos', 'pedidos.transferir'), transferOrderController);
 routes.post('/:id/return', requirePermission('pedidos', 'pedidos.transferir'), returnOrderController);
 routes.patch('/:id/move-to-table', requirePermission('pedidos', 'pedidos.mover_mesa'), moveOrderToTableController);
+routes.post('/:id/merge', requirePermission('pedidos', 'pedidos.unir_mesas'), mergeOrdersController);
+routes.patch('/:id/waiter', requirePermission('pedidos', 'pedidos.cambiar_mozo'), changeOrderWaiterController);
+routes.patch('/:id/items/:itemId/course', requirePermission('pedidos', 'pedidos.hold_fire'), updateOrderItemCourseController);
+routes.post('/:id/fire-items', requirePermission('pedidos', 'pedidos.hold_fire'), fireOrderItemsController);
+routes.post('/authorize-min-consumption', authorizeMinConsumptionWaiverController);
 
 // Reportes agregados (registrados antes de /:id para no colisionar)
 routes.get('/reports/summary', getOrdersReportSummaryController);

@@ -273,11 +273,14 @@ export const tables = pgTable('restaurant_tables', {
 	statusCode: varchar('status_code', { length: 50 }).default('available').notNull(),
 	statusUpdatedAt: timestamp('status_updated_at', { withTimezone: true }).defaultNow(),
 	currentReservationNote: varchar('current_reservation_note', { length: 255 }),
+	// Juntar mesas físicas antes de consumir: si está seteado, esta mesa está unida a la mesa principal.
+	parentTableId: integer('parent_table_id'),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
 	branchIdx: index('restaurant_tables_branch_idx').on(table.branchId),
 	salonIdx: index('restaurant_tables_salon_idx').on(table.salonId),
+	parentIdx: index('restaurant_tables_parent_idx').on(table.parentTableId),
 	branchNameUniqueIdx: uniqueIndex('restaurant_tables_branch_name_unique_idx').on(table.branchId, table.name),
 }));
 
@@ -340,6 +343,8 @@ export const products = pgTable('products', {
 	standardCost: decimal('standard_cost', { precision: 10, scale: 4 }),
 	// Bandera para medir venta sugestiva (upselling) en productividad de mozos.
 	isUpsell: boolean('is_upsell').default(false).notNull(),
+	// Tiempo estimado de preparación en minutos (opcional; si es null hereda kitchen_stations.target_prep_minutes).
+	prepTimeMinutes: integer('prep_time_minutes'),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
@@ -606,6 +611,8 @@ export const orders = pgTable('orders', {
 	// Auditoría operativa para tableros y reportes 360°
 	completedAt: timestamp('completed_at', { withTimezone: true }),
 	prebillPrintCount: integer('prebill_print_count').default(0).notNull(),
+	// Cuando un pedido se une a otro (Unir Mesas), guarda el ID del pedido destino.
+	mergedIntoOrderId: varchar('merged_into_order_id', { length: 12 }),
 
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
@@ -693,6 +700,11 @@ export const orderItems = pgTable('order_items', {
 	sentToKitchenAt: timestamp('sent_to_kitchen_at', { withTimezone: true }),
 	kitchenStationId: integer('kitchen_station_id').references(() => kitchenStations.id, { onDelete: 'set null' }),
 	printedAt: timestamp('printed_at', { withTimezone: true }),
+	// Hold & Fire (tiempos de cocina): 1=1er Tiempo/Entrada, 2=2do Tiempo/Fondo, 3=3er Tiempo/Postre.
+	// Si isHeld=true el ítem queda retenido (oculto en KDS) hasta pulsar "Marchar".
+	courseNumber: integer('course_number').default(1).notNull(),
+	isHeld: boolean('is_held').default(false).notNull(),
+	firedAt: timestamp('fired_at', { withTimezone: true }),
 	// ─── Preparación en cocina (KDS) ─────────────────────────────────────────
 	// Unidades de la línea que cocina ya terminó. 0 = pendiente; >= quantity = línea
 	// lista. Se guarda la cantidad (no un booleano) para poder sacar 2 de 3 hamburguesas
