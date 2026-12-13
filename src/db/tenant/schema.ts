@@ -9,3 +9,4 @@ export * from './schema/activations';
 export * from './schema/payments';
 export * from './schema/mail';
 export * from './schema/advances';
+export * from './schema/receivables';

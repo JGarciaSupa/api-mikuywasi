@@ -1,8 +1,9 @@
-import { eq, or, ilike, desc } from 'drizzle-orm';
+import { eq, or, ilike, desc, and, inArray, sql } from 'drizzle-orm';
 import {
     customers,
     customerContacts,
     customerAddresses,
+    accountsReceivable,
 } from '../../../../../db/tenant/schema';
 import { getTenantDb } from '../../../../../utils/tenant-context';
 
@@ -31,44 +32,120 @@ export interface UpdateCustomerInput {
     status?: 'active' | 'inactive';
 }
 
+export interface UpdateCustomerCreditInput {
+    taxDocType?: string | null;
+    taxDocNumber?: string | null;
+    creditEnabled?: boolean;
+    creditLimit?: number;
+    creditDays?: number;
+    creditAccountType?: 'corporate' | 'agreement' | 'staff' | 'vip';
+    creditBlocked?: boolean;
+}
+
+export interface EnableCreditFromTaxProfileInput {
+    documentType: string;
+    documentNumber: string;
+    legalName: string;
+    email?: string | null;
+    phone?: string | null;
+    creditLimit: number;
+    creditDays: number;
+    creditAccountType?: 'corporate' | 'agreement' | 'staff' | 'vip';
+}
+
+function limaTodayIso(): string {
+    return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
+}
+
+async function computeCreditMetricsMap(customerIds: number[]) {
+    const map = new Map<number, { currentDebt: number; overdueDebt: number; overdueCount: number }>();
+    if (customerIds.length === 0) return map;
+    const db = getTenantDb();
+    const today = limaTodayIso();
+    const openRows = await db
+        .select({
+            customerId: accountsReceivable.customerId,
+            balance: accountsReceivable.balance,
+            dueDate: accountsReceivable.dueDate,
+        })
+        .from(accountsReceivable)
+        .where(
+            and(
+                inArray(accountsReceivable.customerId, customerIds),
+                inArray(accountsReceivable.status, ['pending', 'partial', 'overdue']),
+            ),
+        );
+
+    for (const row of openRows) {
+        const cur = map.get(row.customerId) ?? { currentDebt: 0, overdueDebt: 0, overdueCount: 0 };
+        const bal = Number(row.balance ?? 0);
+        cur.currentDebt = Math.round((cur.currentDebt + bal) * 100) / 100;
+        if (String(row.dueDate) < today && bal > 0) {
+            cur.overdueDebt = Math.round((cur.overdueDebt + bal) * 100) / 100;
+            cur.overdueCount += 1;
+        }
+        map.set(row.customerId, cur);
+    }
+    return map;
+}
+
 // ── Queries ────────────────────────────────────────────────────────────────────
 
 // Búsqueda para el buscador rápido (pedidos) y el listado de gestión — por nombre
 // o por cualquier contacto (teléfono/email). No es una búsqueda exacta: cualquier
 // coincidencia parcial aparece, el usuario elige o crea uno nuevo (teléfono no es único).
-export async function searchCustomers(search?: string, limit = 20) {
+export async function searchCustomers(search?: string, limit = 20, creditOnly = false) {
     const db = getTenantDb();
+
+    const searchCond = search?.trim()
+        ? or(
+            ilike(customers.firstName, `%${search.trim()}%`),
+            ilike(customers.lastName, `%${search.trim()}%`),
+            ilike(customers.taxDocNumber, `%${search.trim()}%`),
+            ilike(customerContacts.value, `%${search.trim()}%`),
+        )
+        : undefined;
+
+    const whereCond = creditOnly
+        ? (searchCond ? and(eq(customers.creditEnabled, true), searchCond) : eq(customers.creditEnabled, true))
+        : searchCond;
 
     const rows = search?.trim()
         ? await db
             .selectDistinct({ customer: customers })
             .from(customers)
             .leftJoin(customerContacts, eq(customerContacts.customerId, customers.id))
-            .where(or(
-                ilike(customers.firstName, `%${search.trim()}%`),
-                ilike(customers.lastName, `%${search.trim()}%`),
-                ilike(customerContacts.value, `%${search.trim()}%`),
-            ))
+            .where(whereCond)
             .orderBy(desc(customers.createdAt))
             .limit(limit)
         : await db.select({ customer: customers }).from(customers)
+            .where(whereCond)
             .orderBy(desc(customers.createdAt)).limit(limit);
 
     const customerIds = rows.map((r) => r.customer.id);
     if (customerIds.length === 0) return [];
 
-    const [contacts, addresses] = await Promise.all([
+    const [contacts, addresses, creditMap] = await Promise.all([
         db.select().from(customerContacts)
-            .where(or(...customerIds.map((id) => eq(customerContacts.customerId, id)))),
+            .where(inArray(customerContacts.customerId, customerIds)),
         db.select().from(customerAddresses)
-            .where(or(...customerIds.map((id) => eq(customerAddresses.customerId, id))))
+            .where(inArray(customerAddresses.customerId, customerIds)),
+        computeCreditMetricsMap(customerIds),
     ]);
 
-    return rows.map((r) => ({
-        ...r.customer,
-        contacts: contacts.filter((c) => c.customerId === r.customer.id),
-        addresses: addresses.filter((a) => a.customerId === r.customer.id),
-    }));
+    return rows.map((r) => {
+        const metrics = creditMap.get(r.customer.id) ?? { currentDebt: 0, overdueDebt: 0, overdueCount: 0 };
+        const limitVal = Number(r.customer.creditLimit ?? 0);
+        return {
+            ...r.customer,
+            currentDebt: metrics.currentDebt,
+            overdueDebt: metrics.overdueDebt,
+            overdueCount: metrics.overdueCount,
+            availableCredit: Math.max(0, Math.round((limitVal - metrics.currentDebt) * 100) / 100),
+            contacts: contacts.filter((c) => c.customerId === r.customer.id),
+            addresses: addresses.filter((a) => a.customerId === r.customer.id),
+        };
+    });
 }
 
 export async function getCustomerById(id: number) {
@@ -76,12 +153,23 @@ export async function getCustomerById(id: number) {
     const [customer] = await db.select().from(customers).where(eq(customers.id, id));
     if (!customer) return null;
 
-    const [contacts, addresses] = await Promise.all([
+    const [contacts, addresses, creditMap] = await Promise.all([
         db.select().from(customerContacts).where(eq(customerContacts.customerId, id)),
         db.select().from(customerAddresses).where(eq(customerAddresses.customerId, id)),
+        computeCreditMetricsMap([id]),
     ]);
 
-    return { ...customer, contacts, addresses };
+    const metrics = creditMap.get(id) ?? { currentDebt: 0, overdueDebt: 0, overdueCount: 0 };
+    const limitVal = Number(customer.creditLimit ?? 0);
+    return {
+        ...customer,
+        currentDebt: metrics.currentDebt,
+        overdueDebt: metrics.overdueDebt,
+        overdueCount: metrics.overdueCount,
+        availableCredit: Math.max(0, Math.round((limitVal - metrics.currentDebt) * 100) / 100),
+        contacts,
+        addresses,
+    };
 }
 
 // ── Mutations ──────────────────────────────────────────────────────────────────
@@ -159,6 +247,95 @@ export async function updateCustomer(id: number, data: UpdateCustomerInput) {
     }).where(eq(customers.id, id)).returning();
 
     return updated;
+}
+
+export async function updateCustomerCredit(id: number, data: UpdateCustomerCreditInput) {
+    const db = getTenantDb();
+    const [existing] = await db.select().from(customers).where(eq(customers.id, id));
+    if (!existing) throw new Error('Cliente no encontrado');
+
+    if (data.creditLimit !== undefined && (!Number.isFinite(data.creditLimit) || data.creditLimit < 0)) {
+        throw new Error('La línea de crédito debe ser mayor o igual a 0');
+    }
+    if (data.creditDays !== undefined && (!Number.isInteger(data.creditDays) || data.creditDays < 1 || data.creditDays > 365)) {
+        throw new Error('Los días de plazo deben estar entre 1 y 365');
+    }
+
+    await db.update(customers).set({
+        ...(data.taxDocType !== undefined && { taxDocType: data.taxDocType?.trim() || null }),
+        ...(data.taxDocNumber !== undefined && { taxDocNumber: data.taxDocNumber?.trim() || null }),
+        ...(data.creditEnabled !== undefined && { creditEnabled: data.creditEnabled }),
+        ...(data.creditLimit !== undefined && { creditLimit: (Math.round(data.creditLimit * 100) / 100).toFixed(2) }),
+        ...(data.creditDays !== undefined && { creditDays: data.creditDays }),
+        ...(data.creditAccountType !== undefined && { creditAccountType: data.creditAccountType }),
+        ...(data.creditBlocked !== undefined && { creditBlocked: data.creditBlocked }),
+        updatedAt: new Date(),
+    }).where(eq(customers.id, id));
+
+    return getCustomerById(id);
+}
+
+// Puente Clientes Facturados (RUC/DNI) ↔ Cuenta Corriente (customers):
+// Si ya existe un cliente con ese taxDocNumber lo actualiza; si no, crea el cliente corporativo/persona con crédito activo.
+export async function enableCreditFromTaxProfile(input: EnableCreditFromTaxProfileInput) {
+    const db = getTenantDb();
+    const docNum = (input.documentNumber ?? '').trim();
+    const docType = (input.documentType ?? 'RUC').trim().toUpperCase();
+    const name = (input.legalName ?? '').trim() || docNum;
+    if (!docNum) throw new Error('El número de documento es obligatorio');
+    if (!Number.isFinite(input.creditLimit) || input.creditLimit < 0) {
+        throw new Error('La línea de crédito debe ser mayor o igual a 0');
+    }
+    if (!Number.isInteger(input.creditDays) || input.creditDays < 1 || input.creditDays > 365) {
+        throw new Error('Los días de plazo deben estar entre 1 y 365');
+    }
+
+    const [existing] = await db
+        .select()
+        .from(customers)
+        .where(eq(customers.taxDocNumber, docNum))
+        .limit(1);
+
+    if (existing) {
+        return updateCustomerCredit(existing.id, {
+            taxDocType: docType,
+            taxDocNumber: docNum,
+            creditEnabled: true,
+            creditLimit: input.creditLimit,
+            creditDays: input.creditDays,
+            creditAccountType: input.creditAccountType ?? (docType === 'RUC' ? 'corporate' : 'vip'),
+            creditBlocked: false,
+        });
+    }
+
+    const [created] = await db
+        .insert(customers)
+        .values({
+            customerType: docType === 'RUC' ? 'company' : 'person',
+            firstName: name.slice(0, 100),
+            lastName: null,
+            taxDocType: docType,
+            taxDocNumber: docNum,
+            creditEnabled: true,
+            creditLimit: (Math.round(input.creditLimit * 100) / 100).toFixed(2),
+            creditDays: input.creditDays,
+            creditAccountType: input.creditAccountType ?? (docType === 'RUC' ? 'corporate' : 'vip'),
+            creditBlocked: false,
+        })
+        .returning();
+
+    // Agregar contactos opcionales sin fallar si ya existen en otro cliente
+    const optionalContacts: { contactType: 'email' | 'phone'; value: string }[] = [];
+    if (input.email?.trim()) optionalContacts.push({ contactType: 'email', value: input.email.trim() });
+    if (input.phone?.trim()) optionalContacts.push({ contactType: 'phone', value: input.phone.trim() });
+    for (const contact of optionalContacts) {
+        await db
+            .insert(customerContacts)
+            .values({ customerId: created.id, contactType: contact.contactType, value: contact.value, isPrimary: true })
+            .onConflictDoNothing();
+    }
+
+    return getCustomerById(created.id);
 }
 
 // ── Contactos ──────────────────────────────────────────────────────────────────

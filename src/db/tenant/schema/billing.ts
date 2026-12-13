@@ -53,6 +53,9 @@ export const billingDocuments = pgTable('billing_documents', {
 	taxAmount: decimal('tax_amount', { precision: 12, scale: 2 }).notNull(),
 	total: decimal('total', { precision: 12, scale: 2 }).notNull(),
 	currency: varchar('currency', { length: 10 }).notNull().default('PEN'),
+	// Condición de pago SUNAT (Contado vs Crédito) y snapshot de cuotas para PDF/ticket/auditoría
+	paymentCondition: varchar('payment_condition', { length: 15, enum: ['cash', 'credit'] as const }).notNull().default('cash'),
+	creditInstallments: jsonb('credit_installments').$type<{ number: number; amount: number; dueDate: string }[]>(),
 
 	// Snapshot del anexo/código de establecimiento SUNAT de la sucursal al momento de
 	// emitir (igual criterio que buyerName/buyerAddress: se congela, no se referencia,

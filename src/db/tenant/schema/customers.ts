@@ -14,10 +14,22 @@ export const customers = pgTable('customers', {
 	firstName: varchar('first_name', { length: 100 }).notNull(), // razón social si customerType='company'
 	lastName: varchar('last_name', { length: 100 }),
 	status: varchar('status', { length: 20, enum: ['active', 'inactive'] as const }).notNull().default('active'),
+	// Línea de crédito / Cuentas por Cobrar (Bloque 1C)
+	taxDocType: varchar('tax_doc_type', { length: 20 }),
+	taxDocNumber: varchar('tax_doc_number', { length: 25 }),
+	creditEnabled: boolean('credit_enabled').notNull().default(false),
+	creditLimit: decimal('credit_limit', { precision: 12, scale: 2 }).notNull().default('0.00'),
+	creditDays: integer('credit_days').notNull().default(15),
+	creditAccountType: varchar('credit_account_type', {
+		length: 25,
+		enum: ['corporate', 'agreement', 'staff', 'vip'] as const,
+	}).notNull().default('corporate'),
+	creditBlocked: boolean('credit_blocked').notNull().default(false),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
 	statusIdx: index('customers_status_idx').on(table.status),
+	taxDocIdx: index('customers_tax_doc_idx').on(table.taxDocNumber),
 }));
 
 // Teléfonos/emails del cliente. Se exige unicidad en `value` para evitar duplicados.

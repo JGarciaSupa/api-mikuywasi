@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { authMiddleware, requirePermission } from '../../../../middleware/auth.middleware';
 import * as cash from '../../../../controllers/admin/documents/cash.controller';
 import * as advances from '../../../../controllers/admin/documents/advances.controller';
+import * as receivables from '../../../../controllers/admin/documents/accounts-receivable.controller';
 import {
   getCashReportSummaryController,
   getCashReportSessionsController,
@@ -57,5 +58,13 @@ routes.post('/advances', requirePermission('caja', 'caja.registrar_anticipo'), a
 routes.post('/advances/:id/apply', requirePermission('caja', 'caja.aplicar_anticipo'), advances.applyAdvance);
 routes.delete('/advances/applications/:applicationId', requirePermission('caja', 'caja.aplicar_anticipo'), advances.unapplyAdvance);
 routes.post('/advances/:id/refund', requirePermission('caja', 'caja.devolver_anticipo'), advances.refundAdvance);
+
+// Cuentas por Cobrar (CxC) + Ventas al Crédito
+routes.get('/receivables', requirePermission('cxc', 'cxc.ver'), receivables.listReceivables);
+routes.get('/receivables/customer/:customerId/statement', requirePermission('cxc', 'cxc.ver'), receivables.getCustomerStatement);
+routes.get('/receivables/:id', requirePermission('cxc', 'cxc.ver'), receivables.getReceivableById);
+routes.post('/receivables', requirePermission('cxc', 'cxc.vender_credito'), receivables.createReceivable);
+routes.post('/receivables/:id/payments', requirePermission('cxc', 'cxc.registrar_abono'), receivables.registerPayment);
+routes.post('/receivables/payments/:paymentId/reverse', requirePermission('cxc', 'cxc.anular_abono'), receivables.reversePayment);
 
 export default routes;

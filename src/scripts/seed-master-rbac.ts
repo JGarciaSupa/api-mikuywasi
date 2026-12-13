@@ -238,6 +238,20 @@ export const RBAC_ACTIONS: SeedAction[] = [
       { code: 'reportes.exportar', name: 'Exportar reportes (Excel / PDF / 80mm)', description: 'Descargar reportes en Excel/PDF o imprimir resúmenes en térmica de 80mm.', order: 10 },
     ],
   },
+  {
+    code: 'cxc',
+    name: 'Cuentas por Cobrar',
+    description: 'Ventas al crédito corporativo, líneas de crédito, cartera por antigüedad y cobro de abonos.',
+    icon: 'CreditCard',
+    order: 11,
+    subActions: [
+      { code: 'cxc.ver', name: 'Ver cuentas por cobrar', description: 'Consultar cartera de clientes, antigüedad de saldos y estados de cuenta.', order: 1 },
+      { code: 'cxc.vender_credito', name: 'Vender al crédito en POS', description: 'Emitir ventas y facturas al crédito contra la línea aprobada de un cliente.', order: 2 },
+      { code: 'cxc.registrar_abono', name: 'Registrar abonos de CxC', description: 'Cobrar amortizaciones parciales o totales ingresando el dinero en caja.', order: 3 },
+      { code: 'cxc.gestionar_credito_clientes', name: 'Configurar líneas de crédito', description: 'Habilitar crédito, fijar límites, días de plazo y bloquear cuentas de clientes.', order: 4 },
+      { code: 'cxc.anular_abono', name: 'Revertir abonos de CxC', description: 'Revertir un abono registrado restaurando la deuda del cliente y generando reverso en caja.', order: 5 },
+    ],
+  },
 ];
 
 // Entra al catálogo, pero ningún rol base lo trae. Gerencia lo marca en su rol.
@@ -283,6 +297,9 @@ export const RBAC_ROLES: SeedRole[] = [
       'caja.ver_anticipos',
       'caja.registrar_anticipo',
       'caja.aplicar_anticipo',
+      'cxc.ver',
+      'cxc.vender_credito',
+      'cxc.registrar_abono',
       'caja.ver_contabilidad',
       'caja.turnos_multiples',
       'mozo.ver_todas_mesas',

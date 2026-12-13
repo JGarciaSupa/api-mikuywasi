@@ -289,6 +289,39 @@ const activationsData = [
 		order: 9,
 		isActive: true,
 		module: "caja_chica"
+	},
+	{
+		id: 25,
+		code: "ENABLE_ACCOUNTS_RECEIVABLE",
+		name: "Habilitar Cuentas por Cobrar y Ventas al Crédito",
+		description: "Permite vender al crédito a clientes con línea aprobada, emitir Facturas al Crédito SUNAT con cuotas y cobrar abonos en caja.",
+		category: "Caja",
+		defaultEnabled: false,
+		order: 3,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 26,
+		code: "BLOCK_CREDIT_ON_OVERDUE",
+		name: "Bloquear ventas al crédito con cuotas vencidas",
+		description: "Impide emitir nuevas ventas al crédito a un cliente mientras tenga cuentas por cobrar vencidas.",
+		category: "Seguridad",
+		defaultEnabled: true,
+		order: 10,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 27,
+		code: "PASSWORD_REVERSE_AR_PAYMENT",
+		name: "Solicitar contraseña para revertir abonos de CxC",
+		description: "Exige contraseña de supervisor al revertir un abono de cuentas por cobrar.",
+		category: "Seguridad",
+		defaultEnabled: true,
+		order: 11,
+		isActive: true,
+		module: "caja_chica"
 	}
 ];
 

@@ -750,8 +750,11 @@ export const updateOrderPaymentStatus = async (
     }
   }
 
-  // Al pasar a PAGADO registrar el ingreso en el turno del cajero (collectedSessionId).
-  if (!wasPaid && paymentStatus === 'paid') {
+  // Al pasar a PAGADO registrar el ingreso en el turno del cajero (collectedSessionId),
+  // EXCEPTO si la venta fue al Crédito / Cuenta Corriente (el ingreso a caja ocurre cuando el cliente abona en CxC).
+  const normalizedPm = (paymentMethod ?? order.paymentMethod ?? '').trim().toLowerCase();
+  const isCreditSalePayment = normalizedPm === 'crédito' || normalizedPm === 'credito' || normalizedPm === 'credit';
+  if (!wasPaid && paymentStatus === 'paid' && !isCreditSalePayment) {
     try {
       if (payments && payments.length > 1) {
         await recordOrderMultiPaymentIncome(

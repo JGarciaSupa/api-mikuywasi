@@ -2,7 +2,7 @@ import { getSessionCourtesies } from './courtesy.service';
 import {
   cashSessions, cashMovements, cashRegisters, branches, orders, orderSplits, billingDocuments, paymentMethods,
   cashSessionParticipants, cashRegisterDocumentSeries, orderPayments, users as usersTable,
-  customerAdvances, customerAdvanceApplications,
+  customerAdvances, customerAdvanceApplications, accountsReceivable, arPayments,
 } from '../../../../../db/tenant/schema';
 import { eq, and, ne, inArray, asc, gte, lte, isNull } from 'drizzle-orm';
 import { getTenantDb } from '../../../../../utils/tenant-context';
@@ -546,6 +546,52 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     appliedTotal: round2(appliedAdvances.reduce((acc, a) => acc + toNum(a.amount), 0)),
   };
 
+  // Ventas al crédito originadas en este turno (informativo: no suman efectivo al turno)
+  const sessionCreditSales = await db
+    .select({
+      id: accountsReceivable.id,
+      code: accountsReceivable.code,
+      customerName: accountsReceivable.customerName,
+      documentNumber: accountsReceivable.documentNumber,
+      totalAmount: accountsReceivable.totalAmount,
+      dueDate: accountsReceivable.dueDate,
+      createdAt: accountsReceivable.createdAt,
+      createdBy: accountsReceivable.createdBy,
+    })
+    .from(accountsReceivable)
+    .where(and(eq(accountsReceivable.cashSessionId, sessionId), ne(accountsReceivable.status, 'voided')))
+    .orderBy(asc(accountsReceivable.createdAt));
+
+  // Abonos de cuentas por cobrar recibidos en este turno (sí ingresan dinero real al turno)
+  const sessionArCollections = await db
+    .select({
+      id: arPayments.id,
+      receivableCode: accountsReceivable.code,
+      customerName: accountsReceivable.customerName,
+      documentNumber: accountsReceivable.documentNumber,
+      paymentMethod: arPayments.paymentMethod,
+      amount: arPayments.amount,
+      reference: arPayments.reference,
+      paidAt: arPayments.paidAt,
+      createdBy: arPayments.createdBy,
+    })
+    .from(arPayments)
+    .innerJoin(accountsReceivable, eq(arPayments.receivableId, accountsReceivable.id))
+    .where(and(eq(arPayments.cashSessionId, sessionId), isNull(arPayments.reversedAt)))
+    .orderBy(asc(arPayments.paidAt));
+
+  const creditSalesSummary = {
+    count: sessionCreditSales.length,
+    total: round2(sessionCreditSales.reduce((acc, r) => acc + toNum(r.totalAmount), 0)),
+    items: sessionCreditSales.map((r) => ({ ...r, totalAmount: toNum(r.totalAmount) })),
+  };
+
+  const arCollectionsSummary = {
+    count: sessionArCollections.length,
+    total: round2(sessionArCollections.reduce((acc, r) => acc + toNum(r.amount), 0)),
+    items: sessionArCollections.map((r) => ({ ...r, amount: toNum(r.amount) })),
+  };
+
   return {
     session: {
       id: session.id,
@@ -568,6 +614,8 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     foreignCurrencyCash,
     denominations: session.closingBreakdown?.denominations ?? [],
     advances: advancesSummary,
+    creditSales: creditSalesSummary,
+    arCollections: arCollectionsSummary,
     expenses,
     incomes,
     discounts,

@@ -51,6 +51,13 @@ import { createCourtesyDocument, revertOrderCourtesy, revertSplitCourtesy, issue
 import { type TaxConfig, type TaxSnapshotEntry, DEFAULT_BRANCH_TAXES, aggregateTaxBreakdown, isFixedTax, isServiceChargeTax, resolveLineTaxes, resolveTipoAfectacion } from '../../shared/taxes.service';
 import { buildSunatCargos, buildSunatDetalle, buildSunatTotales } from './sunat-payload';
 import { getOrderAppliedAdvances } from './advances.service';
+import {
+  createReceivable,
+  normalizeAndValidateInstallments,
+  validateCustomerCreditEligibility,
+  voidReceivableByBillingDocument,
+  type CreditInstallmentInput,
+} from './accounts-receivable.service';
 import { masterDb } from '../../../../../db';
 import { countries, identityDocumentTypes } from '../../../../../db/master/schema';
 import { orderCodeSql, orderCodeWithSplit } from '../../shared/order-code.service';
@@ -78,6 +85,13 @@ export interface CreateDocumentInput {
   paymentPendingNote?: string | null;
   // Cliente frecuente que debe la venta (se asocia al pedido: orders.customer_id)
   paymentPendingCustomerId?: number | null;
+  // Venta al Crédito / Cuenta Corriente (Bloque 1C): genera CxC + cuotas SUNAT (en Factura)
+  paymentTerms?: {
+    mode: 'credit';
+    customerId: number;
+    installments?: CreditInstallmentInput[];
+    notes?: string | null;
+  };
 }
 
 export interface ListDocumentsFilters {
@@ -1004,6 +1018,38 @@ export async function createDocument(input: CreateDocumentInput) {
   const documentTaxRate = resolveDocumentTaxRate(lineCalcs, taxRate);
   const emisor = await resolveEmisor(db, order.branchId);
 
+  // Venta al Crédito (Bloque 1C): validar elegibilidad y cuotas ANTES de consumir correlativo
+  const isCreditSale = input.paymentTerms?.mode === 'credit';
+  let normalizedCreditInstallments: { number: number; amount: number; dueDate: string }[] | null = null;
+  let creditSessionId: number | null = null;
+  let creditRegisterId: number | null = null;
+  let creditAmount = 0;
+
+  if (isCreditSale) {
+    const customerId = Number(input.paymentTerms?.customerId);
+    if (!Number.isInteger(customerId) || customerId <= 0) {
+      throw new Error('Selecciona un cliente con línea de crédito para emitir una venta al crédito');
+    }
+    const activeSession = await getActiveSessionForUserInBranch(input.userId, order.branchId);
+    creditSessionId = activeSession?.id ?? null;
+    creditRegisterId = activeSession?.registerId ?? null;
+
+    // Si hay anticipos aplicados al pedido, el monto al crédito es el saldo neto por pagar
+    const appliedAdvances = await getOrderAppliedAdvances(input.orderId, input.splitId ?? null).catch(() => []);
+    const appliedTotal = roundMoney(appliedAdvances.reduce((acc, a) => acc + toNum(a.amount), 0));
+    creditAmount = Math.max(0, roundMoney(summary.total - appliedTotal));
+    if (creditAmount <= 0) {
+      throw new Error('El pedido ya está cubierto al 100% por anticipos; no requiere venta al crédito');
+    }
+
+    const creditSummary = await validateCustomerCreditEligibility(customerId, creditAmount, creditRegisterId);
+    normalizedCreditInstallments = normalizeAndValidateInstallments(
+      creditAmount,
+      creditSummary.creditDays,
+      input.paymentTerms?.installments,
+    );
+  }
+
   // Transacción: reservar correlativo + insertar documento + líneas
   const { docId, isActiveFacturacion } = await db.transaction(async (tx) => {
     const [series] = await tx
@@ -1057,6 +1103,8 @@ export async function createDocument(input: CreateDocumentInput) {
         taxRate: String(documentTaxRate),
         taxAmount: String(summary.totalTaxAmount),
         total: String(summary.total),
+        paymentCondition: isCreditSale ? 'credit' : 'cash',
+        creditInstallments: normalizedCreditInstallments,
         status: 'issued',
         notes: input.notes ?? null,
         paymentPending,
@@ -1090,6 +1138,11 @@ export async function createDocument(input: CreateDocumentInput) {
         ...(pendingCustomerData ? { customerName: pendingCustomerData.name } : {}),
         // El teléfono solo se completa si el pedido no tenía uno
         ...(pendingCustomerData?.phone && !order.customerPhone ? { customerPhone: pendingCustomerData.phone } : {}),
+        updatedAt: new Date(),
+      }).where(eq(orders.id, order.id));
+    } else if (isCreditSale && input.paymentTerms?.customerId && input.paymentTerms.customerId !== order.customerId) {
+      await tx.update(orders).set({
+        customerId: input.paymentTerms.customerId,
         updatedAt: new Date(),
       }).where(eq(orders.id, order.id));
     }
@@ -1128,7 +1181,30 @@ export async function createDocument(input: CreateDocumentInput) {
     .from(billingDocumentLines)
     .where(eq(billingDocumentLines.documentId, docId));
 
-  return { document: finalDoc, lines: finalLines };
+  // Crear la Cuenta por Cobrar + cuotas vinculada al comprobante recién emitido
+  let receivable: Awaited<ReturnType<typeof createReceivable>> | null = null;
+  if (isCreditSale && finalDoc && normalizedCreditInstallments && input.paymentTerms?.customerId) {
+    receivable = await createReceivable(
+      {
+        branchId: order.branchId,
+        customerId: input.paymentTerms.customerId,
+        customerDocNumber: finalDoc.buyerDocNumber,
+        orderId: input.orderId,
+        billingDocumentId: finalDoc.id,
+        documentNumber: finalDoc.documentNumber,
+        cashSessionId: creditSessionId,
+        registerId: creditRegisterId,
+        totalAmount: creditAmount,
+        currency: finalDoc.currency,
+        installments: normalizedCreditInstallments.map((c) => ({ amount: c.amount, dueDate: c.dueDate })),
+        notes: input.paymentTerms.notes ?? input.notes ?? null,
+        skipEligibilityCheck: true,
+      },
+      input.userId ? { userId: input.userId, userName: input.createdBy ?? undefined } : undefined,
+    );
+  }
+
+  return { document: finalDoc, lines: finalLines, receivable };
 }
 
 // Emisión de comprobante fiscal/local por Anticipo (sin pedido asociado aún: order_id = null).
@@ -1375,6 +1451,27 @@ async function emitirYActualizarDoc(
       };
     }
 
+    // Factura al Crédito SUNAT (solo tipo_doc '01'): FormaPagoCredito + Cuota001..N.
+    // En Boletas ('03') o ventas al contado no se envían cuotas (payload idéntico a producción).
+    const creditPayload: {
+      monto_credito?: number;
+      cuotas?: Array<{ monto: number; fecha_pago: string }>;
+    } = {};
+    if (
+      doc.documentType === 'factura' &&
+      doc.paymentCondition === 'credit' &&
+      Array.isArray(doc.creditInstallments) &&
+      doc.creditInstallments.length > 0 &&
+      payableTotal > 0
+    ) {
+      const cuotas = doc.creditInstallments.map((c) => ({
+        monto: Number(toNum(c.amount).toFixed(2)),
+        fecha_pago: c.dueDate,
+      }));
+      creditPayload.cuotas = cuotas;
+      creditPayload.monto_credito = Number(cuotas.reduce((acc, c) => acc + c.monto, 0).toFixed(2));
+    }
+
     const payload = {
       emisor: { ruc, ...(anexo ? { cod_local: anexo } : {}) },
       cliente: {
@@ -1396,6 +1493,7 @@ async function emitirYActualizarDoc(
       totales: finalTotales,
       ...(cargos.length ? { cargos } : {}),
       ...anticiposPayload,
+      ...creditPayload,
       leyenda: montoEnLetras(payableTotal, doc.currency === 'USD' ? 'DÓLARES AMERICANOS' : 'SOLES'),
       detalles: lineCalcs.map((l, i) => buildSunatDetalle(l, String(l.productId ?? i + 1), taxRate)),
     };
@@ -2142,7 +2240,11 @@ export async function getDocumentReceipt(id: number, userId?: number) {
   // logoUrl llegaba como clave cruda de R2 (y en WebP): el PDF nunca mostraba el logo
   const emisor = { ...emisorSnapshot, logoUrl: await getDocumentLogoDataUrl(emisorSnapshot.logoUrl) };
   const issueDate = doc.issuedAt ? new Date(doc.issuedAt) : new Date();
-  const dueDate = new Date(issueDate);
+  const lastCreditDue =
+    doc.paymentCondition === 'credit' && Array.isArray(doc.creditInstallments) && doc.creditInstallments.length > 0
+      ? doc.creditInstallments[doc.creditInstallments.length - 1].dueDate
+      : null;
+  const dueDate = lastCreditDue ? new Date(`${lastCreditDue}T12:00:00-05:00`) : new Date(issueDate);
   const currencyLabel = doc.currency === 'USD' ? 'Dólares' : 'Soles';
   const serviceAmount = Math.max(roundMoney(toNum(doc.total) - toNum(doc.subtotal) - toNum(doc.taxAmount)), 0);
   const buyerDocLabel =
@@ -2474,6 +2576,11 @@ export async function voidDocument(
   if (!voidedByName && actor?.userId) {
     const [u] = await db.select({ name: users.name }).from(users).where(eq(users.id, actor.userId));
     voidedByName = u?.name ?? null;
+  }
+
+  // Si el comprobante originó una Cuenta por Cobrar, validamos/anulamos la CxC antes de anular el documento
+  if (doc.paymentCondition === 'credit') {
+    await voidReceivableByBillingDocument(id, reason.trim());
   }
 
   // Anular localmente después de emitir la NC, porque createNotaCredito valida que

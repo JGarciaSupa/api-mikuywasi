@@ -862,6 +862,20 @@
       "when": 1797140000000,
       "tag": "0122_billing_advance_docs",
       "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1797150000000,
+      "tag": "0123_accounts_receivable",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1797160000000,
+      "tag": "0124_customer_tax_doc_credit",
+      "breakpoints": true
     }
   ]
 }
