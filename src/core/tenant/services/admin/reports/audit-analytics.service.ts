@@ -381,10 +381,11 @@ export async function getCashAnomaliesReport(filters: AnalyticsFilters) {
   const { branchIds, startDate, endDate } = filters;
   if (branchIds.length === 0) {
     return {
-      kpis: { paymentChangesCount: 0, reversalsCount: 0, reversalsTotal: 0, totalShortage: 0, geoAlertsCount: 0 },
+      kpis: { paymentChangesCount: 0, reversalsCount: 0, reversalsTotal: 0, totalShortage: 0, geoAlertsCount: 0, drawerOpensCount: 0 },
       movements: [],
       cashierDifferences: [],
       geoAlerts: [],
+      drawerOpens: [],
     };
   }
 
@@ -457,6 +458,25 @@ export async function getCashAnomaliesReport(filters: AnalyticsFilters) {
     .orderBy(desc(auditLog.createdAt))
     .limit(200);
 
+  // Aperturas manuales de gaveta sin venta
+  const drawerOpens = await db
+    .select({
+      id: auditLog.id,
+      createdAt: auditLog.createdAt,
+      userName: auditLog.userName,
+      description: auditLog.description,
+      afterData: auditLog.afterData,
+      ipAddress: auditLog.ipAddress,
+    })
+    .from(auditLog)
+    .where(and(
+      eq(auditLog.tableName, 'cash_drawer'),
+      gte(auditLog.createdAt, startDate),
+      lte(auditLog.createdAt, endDate),
+    ))
+    .orderBy(desc(auditLog.createdAt))
+    .limit(200);
+
   const paymentChangesCount = anomalyMoves.filter((m) => m.reference === 'cambio_forma_pago').length;
   const reversals = anomalyMoves.filter((m) => m.reference === 'reverso' || m.reference === 'devolucion');
   const totalShortage = roundMoney(
@@ -470,6 +490,7 @@ export async function getCashAnomaliesReport(filters: AnalyticsFilters) {
       reversalsTotal: roundMoney(reversals.reduce((acc, r) => acc + toNum(r.amount), 0)),
       totalShortage,
       geoAlertsCount: geoRows.length,
+      drawerOpensCount: drawerOpens.length,
     },
     movements: anomalyMoves.map((m) => ({
       ...m,
@@ -480,5 +501,6 @@ export async function getCashAnomaliesReport(filters: AnalyticsFilters) {
       netDifference: roundMoney(toNum(c.netDifference)),
     })),
     geoAlerts: geoRows,
+    drawerOpens,
   };
 }

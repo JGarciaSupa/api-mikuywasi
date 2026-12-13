@@ -687,6 +687,7 @@ export const cashSessions = pgTable('cash_sessions', {
 	closingBreakdown: jsonb('closing_breakdown').$type<{
 		mode: 'blind' | 'declared';
 		methods: { method: string; isCash: boolean; expected: string; counted: string; difference: string }[];
+		denominations?: { currency: 'PEN' | 'USD'; counts: Record<string, number>; total: number }[];
 	}>(),
 	status: varchar('status', { length: 20, enum: ['open', 'closed'] as const }).notNull().default('open'),
 	notes: varchar('notes', { length: 300 }),
@@ -794,14 +795,42 @@ export const cashMovements = pgTable('cash_movements', {
 	reference: varchar('reference', { length: 100 }),
 	// Categoría del movimiento manual (reasons cash_expense / cash_income); null en ventas y ajustes automáticos
 	reasonId: integer('reason_id').references(() => reasons.id, { onDelete: 'set null' }),
+	// Recibo numerado de caja (solo movimientos manuales: RI-2026-00001, RE-2026-00001, RT-..., DP-...)
+	receiptNumber: varchar('receipt_number', { length: 30 }),
+	// Beneficiario y comprobante sustentatorio del movimiento manual (opcionales)
+	beneficiaryName: varchar('beneficiary_name', { length: 150 }),
+	beneficiaryDoc: varchar('beneficiary_doc', { length: 25 }),
+	supportingDocType: varchar('supporting_doc_type', { length: 30 }), // boleta | factura | rxh | vale | ticket | otro
+	supportingDocNumber: varchar('supporting_doc_number', { length: 40 }),
+	// Anulación controlada de movimiento manual (no se borra físicamente; se excluye del arqueo)
+	voidedAt: timestamp('voided_at', { withTimezone: true }),
+	voidedBy: varchar('voided_by', { length: 100 }),
+	voidReason: varchar('void_reason', { length: 200 }),
+	voidAuthorizedById: integer('void_authorized_by_id').references(() => users.id, { onDelete: 'set null' }),
+	// Multimoneda: cuando el pago/movimiento físico se recibió en divisa extranjera (ej. USD)
+	originalCurrency: varchar('original_currency', { length: 3 }),
+	originalAmount: decimal('original_amount', { precision: 12, scale: 2 }),
+	appliedExchangeRate: decimal('applied_exchange_rate', { precision: 12, scale: 6 }),
 	createdBy: varchar('created_by', { length: 100 }),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
 	sessionIdx: index('cash_movements_session_idx').on(table.sessionId),
 	typeIdx: index('cash_movements_type_idx').on(table.movementType),
 	orderIdx: index('cash_movements_order_idx').on(table.orderId),
+	receiptIdx: index('cash_movements_receipt_number_idx').on(table.receiptNumber),
 	// Los reportes de caja filtran el histórico global por rango de fechas
 	createdAtIdx: index('cash_movements_created_at_idx').on(table.createdAt),
+}));
+
+// Contador atómico de recibos manuales de caja por (sucursal, año, prefijo RI/RE/RT/DP).
+export const cashMovementSequences = pgTable('cash_movement_sequences', {
+	id: serial('id').primaryKey(),
+	branchId: integer('branch_id').notNull().references(() => branches.id),
+	year: integer('year').notNull(),
+	prefix: varchar('prefix', { length: 5 }).notNull(), // RI | RE | RT | DP
+	lastSequence: integer('last_sequence').notNull().default(0),
+}, (table) => ({
+	branchYearPrefixUnique: uniqueIndex('cash_movement_sequences_branch_year_prefix_idx').on(table.branchId, table.year, table.prefix),
 }));
 
 // Contador atómico del correlativo de turnos de caja por (sucursal, año).

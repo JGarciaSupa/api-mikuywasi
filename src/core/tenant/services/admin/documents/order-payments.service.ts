@@ -10,6 +10,9 @@ export interface OrderPaymentLineInput {
   amount: number;
   tipAmount?: number;
   reference?: string;
+  originalCurrency?: string;
+  originalAmount?: number;
+  appliedExchangeRate?: number;
 }
 
 // Etiqueta que queda en orders.payment_method para un cobro mixto (los reportes que
@@ -59,6 +62,8 @@ export async function payOrderWithMultiplePayments(
     const m = methods.find((x) => x.id === l.paymentMethodId)!;
     const pct = roundMoney(toNum(m.retentionPercentage), 2);
     const rowTip = roundMoney(l.tipAmount || 0, 2);
+    const origCurrency = l.originalCurrency?.trim().toUpperCase().slice(0, 3) || null;
+    const hasForeign = !!origCurrency && l.originalAmount != null && l.originalAmount > 0 && l.appliedExchangeRate != null && l.appliedExchangeRate > 0;
     return {
       orderId,
       paymentMethodId: m.id,
@@ -69,6 +74,9 @@ export async function payOrderWithMultiplePayments(
       retentionPercentage: pct.toFixed(2),
       retentionAmount: roundMoney((l.amount * pct) / 100, 2).toFixed(2),
       reference: l.reference?.trim().slice(0, 50) || null,
+      originalCurrency: hasForeign ? origCurrency : null,
+      originalAmount: hasForeign ? roundMoney(l.originalAmount!, 2).toFixed(2) : null,
+      appliedExchangeRate: hasForeign ? l.appliedExchangeRate!.toFixed(6) : null,
       createdById: actor?.userId ?? null,
     };
   });
@@ -110,6 +118,9 @@ export async function payOrderWithMultiplePayments(
         retentionPercentage: r.retentionPercentage,
         retentionAmount: r.retentionAmount,
         reference: r.reference ?? null,
+        originalCurrency: r.originalCurrency ?? null,
+        originalAmount: r.originalAmount != null ? toNum(r.originalAmount) : null,
+        appliedExchangeRate: r.appliedExchangeRate != null ? toNum(r.appliedExchangeRate) : null,
       })),
       actor,
     );

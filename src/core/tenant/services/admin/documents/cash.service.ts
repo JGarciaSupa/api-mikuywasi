@@ -1,5 +1,5 @@
 import { eq, desc, asc, and, gte, lte, sql, ilike, isNull, or, ne, inArray } from 'drizzle-orm';
-import { cashSessions, cashMovements, orders, cashRegisters, cashSessionSequences, users, paymentMethods, orderSplits, branches, orderPayments, cashSessionParticipants, cashRegisterDocumentSeries, printers, reasons } from '../../../../../db/tenant/schema';
+import { cashSessions, cashMovements, orders, cashRegisters, cashSessionSequences, cashMovementSequences, users, paymentMethods, orderSplits, branches, orderPayments, cashSessionParticipants, cashRegisterDocumentSeries, printers, reasons, customerAdvanceApplications } from '../../../../../db/tenant/schema';
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { writeAuditLog } from '../warehouse/shared/audit.service';
 import type { AuditActor } from '../warehouse/types';
@@ -115,6 +115,8 @@ export async function recomputeSessionTotals(tx: TxClient, sessionId: number) {
 
   let totalIncome = 0, totalExpense = 0, cashIn = 0, cashOut = 0;
   for (const m of movements) {
+    // Movimientos manuales anulados no suman ni restan al arqueo ni a los totales del turno.
+    if (m.voidedAt) continue;
     const amt = toNum(m.amount);
     const isIn = m.movementType === 'income' || m.movementType === 'deposit';
     // Usa el flag congelado del movimiento; si es null (legacy) cae al reconocimiento por texto.
@@ -157,6 +159,33 @@ async function nextSessionCorrelative(
   const yy = (year % 100).toString().padStart(2, '0');
   const code = `${yy}${sequence.toString().padStart(7, '0')}`;
   return { sequence, code };
+}
+
+const MOVEMENT_RECEIPT_PREFIX: Record<'income' | 'expense' | 'withdrawal' | 'deposit', string> = {
+  income: 'RI',
+  expense: 'RE',
+  withdrawal: 'RT',
+  deposit: 'DP',
+};
+
+// Correlativo atómico de recibos manuales de caja: RI-2026-00001, RE-2026-00001, RT-..., DP-...
+async function nextMovementReceiptNumber(
+  tx: TxClient,
+  branchId: number,
+  movementType: 'income' | 'expense' | 'withdrawal' | 'deposit',
+): Promise<string> {
+  const year = new Date().getFullYear();
+  const prefix = MOVEMENT_RECEIPT_PREFIX[movementType];
+  const [row] = await tx
+    .insert(cashMovementSequences)
+    .values({ branchId, year, prefix, lastSequence: 1 })
+    .onConflictDoUpdate({
+      target: [cashMovementSequences.branchId, cashMovementSequences.year, cashMovementSequences.prefix],
+      set: { lastSequence: sql`${cashMovementSequences.lastSequence} + 1` },
+    })
+    .returning({ lastSequence: cashMovementSequences.lastSequence });
+
+  return `${prefix}-${year}-${row.lastSequence.toString().padStart(5, '0')}`;
 }
 
 // ─── registers crud ──────────────────────────────────────────────────────────
@@ -781,6 +810,9 @@ export async function getActiveSessionForBranch(branchId?: number) {
   return row ? row.cash_sessions : null;
 }
 
+export const SUPPORTING_DOC_TYPES = ['boleta', 'factura', 'rxh', 'vale', 'ticket', 'otro'] as const;
+export type SupportingDocType = (typeof SUPPORTING_DOC_TYPES)[number];
+
 export async function addCashMovement(
   sessionId: number,
   data: {
@@ -791,6 +823,13 @@ export async function addCashMovement(
     orderId?: string;
     reference?: string;
     reasonId?: number;
+    beneficiaryName?: string;
+    beneficiaryDoc?: string;
+    supportingDocType?: string;
+    supportingDocNumber?: string;
+    originalCurrency?: string;
+    originalAmount?: number;
+    appliedExchangeRate?: number;
   },
   actor?: AuditActor
 ) {
@@ -820,12 +859,21 @@ export async function addCashMovement(
   }
   if (!concept) throw new Error('Indica el concepto o la categoría del movimiento');
 
+  const supportingDocType = data.supportingDocType?.trim().toLowerCase() || null;
+  if (supportingDocType && !SUPPORTING_DOC_TYPES.includes(supportingDocType as SupportingDocType)) {
+    throw new Error('Tipo de documento sustentatorio inválido');
+  }
+
   // Retiros/depósitos son efectivo por naturaleza; el resto según el método configurado.
   const isCash = (data.movementType === 'withdrawal' || data.movementType === 'deposit')
     ? true
     : await resolveIsCash(data.paymentMethod);
 
+  const origCurrency = data.originalCurrency?.trim().toUpperCase().slice(0, 3) || null;
+  const hasForeign = !!origCurrency && data.originalAmount != null && data.originalAmount > 0 && data.appliedExchangeRate != null && data.appliedExchangeRate > 0;
+
   return db.transaction(async (tx) => {
+    const receiptNumber = await nextMovementReceiptNumber(tx, session.branchId, data.movementType);
     const [movement] = await tx
       .insert(cashMovements)
       .values({
@@ -836,8 +884,16 @@ export async function addCashMovement(
         paymentMethod: data.paymentMethod,
         isCash,
         orderId: data.orderId ?? null,
-        reference: data.reference,
+        reference: data.reference?.trim().slice(0, 100) || null,
         reasonId: data.reasonId ?? null,
+        receiptNumber,
+        beneficiaryName: data.beneficiaryName?.trim().slice(0, 150) || null,
+        beneficiaryDoc: data.beneficiaryDoc?.trim().slice(0, 25) || null,
+        supportingDocType,
+        supportingDocNumber: data.supportingDocNumber?.trim().slice(0, 40) || null,
+        originalCurrency: hasForeign ? origCurrency : null,
+        originalAmount: hasForeign ? round2(data.originalAmount!) : null,
+        appliedExchangeRate: hasForeign ? data.appliedExchangeRate!.toFixed(6) : null,
         createdBy: actor?.userName ?? 'sistema',
       })
       .returning();
@@ -853,10 +909,80 @@ export async function addCashMovement(
       userId: actor?.userId,
       userName: actor?.userName,
       module: 'caja',
-      description: `Movimiento de caja [${data.movementType}]: ${concept} — S/ ${round2(data.amount)}`,
+      description: `Movimiento de caja [${receiptNumber} · ${data.movementType}]: ${concept} — S/ ${round2(data.amount)}`,
     });
 
     return { movement, session: updated };
+  });
+}
+
+// Anulación controlada de un movimiento manual (RI/RE/RT/DP) dentro de un turno abierto.
+// No se elimina físicamente: se marca voidedAt/voidReason y se excluye del arqueo.
+export async function voidCashMovement(
+  sessionId: number,
+  movementId: number,
+  data: { reason: string; password?: string },
+  actor?: AuditActor,
+) {
+  const db = getTenantDb();
+  const reason = (data.reason ?? '').trim();
+  if (!reason) throw new Error('Indica el motivo de la anulación');
+
+  const [session] = await db.select().from(cashSessions).where(eq(cashSessions.id, sessionId));
+  if (!session) throw new Error('Sesión no encontrada');
+  if (session.status !== 'open') throw new Error('Solo se pueden anular movimientos en un turno abierto');
+
+  const [movement] = await db
+    .select()
+    .from(cashMovements)
+    .where(and(eq(cashMovements.id, movementId), eq(cashMovements.sessionId, sessionId)));
+  if (!movement) throw new Error('Movimiento no encontrado en este turno');
+  if (movement.voidedAt) throw new Error('El movimiento ya fue anulado');
+  if (movement.orderId || (movement.reference && AUTOMATIC_MOVEMENT_REFERENCES.includes(movement.reference.trim().toLowerCase()))) {
+    throw new Error('Solo se pueden anular movimientos manuales (RI/RE/RT/DP), no ventas ni ajustes automáticos');
+  }
+
+  let authorizedById: number | null = null;
+  if (data.password?.trim()) {
+    const auth = await authorizeByPassword('caja.anular_movimiento', data.password.trim());
+    if (!auth) throw new Error('Contraseña de autorización inválida');
+    authorizedById = auth.userId;
+  }
+
+  let voidedByName = actor?.userName ?? null;
+  if (!voidedByName && actor?.userId) {
+    const [u] = await db.select({ name: users.name }).from(users).where(eq(users.id, actor.userId));
+    voidedByName = u?.name ?? null;
+  }
+
+  return db.transaction(async (tx) => {
+    const [voided] = await tx
+      .update(cashMovements)
+      .set({
+        voidedAt: new Date(),
+        voidedBy: voidedByName ?? 'sistema',
+        voidReason: reason.slice(0, 200),
+        voidAuthorizedById: authorizedById,
+      })
+      .where(eq(cashMovements.id, movementId))
+      .returning();
+
+    const updated = await recomputeSessionTotals(tx, sessionId);
+
+    await writeAuditLog({
+      tableName: 'cash_movements',
+      operation: 'VOID',
+      recordId: movementId,
+      beforeData: movement,
+      afterData: voided,
+      userId: actor?.userId,
+      userName: voidedByName ?? actor?.userName,
+      module: 'caja',
+      description: `Anulación de movimiento ${movement.receiptNumber ?? `#${movementId}`}: ${movement.concept} (S/ ${movement.amount}) — Motivo: ${reason}`,
+      ipAddress: actor?.ip ?? null,
+    });
+
+    return { movement: voided, session: updated };
   });
 }
 
@@ -910,20 +1036,33 @@ export async function recordOrderSaleIncome(
   if (!session) return { created: false, reason: 'session_not_found' };
   if (session.status !== 'open') return { created: false, reason: 'session_closed' };
 
+  // Descontar anticipos ya aplicados al pedido (el dinero del anticipo ya entró en su turno original).
+  const appliedRows = await db
+    .select({ amount: customerAdvanceApplications.amount })
+    .from(customerAdvanceApplications)
+    .where(and(eq(customerAdvanceApplications.orderId, orderId), isNull(customerAdvanceApplications.reversedAt)));
+  const appliedAdvancesTotal = appliedRows.reduce((acc, r) => acc + toNum(r.amount), 0);
+  const netSaleAmount = Math.max(0, data.amount - appliedAdvancesTotal);
+  const tipNumCheck = toNum(data.tipAmount);
+  if (netSaleAmount + tipNumCheck <= 0.009) {
+    return { created: false, reason: 'covered_by_advance' };
+  }
+
   // isCash por id del método del pedido (estable); fallback al nombre.
   const isCash = await resolveIsCashByMethod(order.paymentMethodId, data.paymentMethod);
 
   await db.transaction(async (tx) => {
     const tipNum = toNum(data.tipAmount);
-    const totalCharged = round2(data.amount + tipNum);
+    const totalCharged = round2(netSaleAmount + tipNum);
     const tipNote = tipNum > 0 ? ` (propina S/ ${round2(tipNum)})` : '';
+    const advanceNote = appliedAdvancesTotal > 0 ? ` · anticipo S/ ${round2(appliedAdvancesTotal)}` : '';
 
     const [movement] = await tx
       .insert(cashMovements)
       .values({
         sessionId: session.id,
         movementType: 'income',
-        concept: `${formatOrderConcept(order, orderId)}${tipNote}`,
+        concept: `${formatOrderConcept(order, orderId)}${advanceNote}${tipNote}`.slice(0, 200),
         amount: totalCharged,
         tipAmount: round2(tipNum),
         paymentMethod: data.paymentMethod ?? null,
@@ -959,7 +1098,18 @@ export async function recordOrderSaleIncome(
 // si el pedido ya tiene un ingreso a nivel pedido, no registra nada.
 export async function recordOrderMultiPaymentIncome(
   orderId: string,
-  lines: Array<{ amount: number; tipAmount?: number; paymentMethod: string; isCash: boolean; retentionPercentage: string; retentionAmount: string; reference?: string | null }>,
+  lines: Array<{
+    amount: number;
+    tipAmount?: number;
+    paymentMethod: string;
+    isCash: boolean;
+    retentionPercentage: string;
+    retentionAmount: string;
+    reference?: string | null;
+    originalCurrency?: string | null;
+    originalAmount?: number | null;
+    appliedExchangeRate?: number | null;
+  }>,
   actor?: AuditActor,
 ): Promise<{ created: boolean; reason?: string }> {
   const db = getTenantDb();
@@ -1000,6 +1150,9 @@ export async function recordOrderMultiPaymentIncome(
           isCash: line.isCash,
           orderId,
           reference: line.reference?.trim().slice(0, 50) || null,
+          originalCurrency: line.originalCurrency?.trim().toUpperCase().slice(0, 3) || null,
+          originalAmount: line.originalAmount != null && line.originalAmount > 0 ? round2(line.originalAmount) : null,
+          appliedExchangeRate: line.appliedExchangeRate != null && line.appliedExchangeRate > 0 ? line.appliedExchangeRate.toFixed(6) : null,
           createdBy: actor?.userName ?? 'sistema',
         })
         .returning();
@@ -1381,6 +1534,7 @@ async function buildCloseCountRows(session: typeof cashSessions.$inferSelect) {
     if (pm.isActive && !pm.isCash) nonCash.set(pm.name.trim().toLowerCase(), { method: pm.name.trim(), expected: 0 });
   }
   for (const m of movements) {
+    if (m.voidedAt) continue;
     const cash = m.isCash != null ? m.isCash : isCashMethod(m.paymentMethod);
     if (cash) continue;
     const name = (m.paymentMethod ?? '').trim() || 'Otro';
@@ -1475,9 +1629,22 @@ export async function verifyCloseAuthorization(id: number, data: { password?: st
   return { authorizedById, authorizedByName: user?.name ?? null };
 }
 
+export interface CloseDenominationInput {
+  currency: 'PEN' | 'USD';
+  counts: Record<string, number>;
+  total: number;
+}
+
 export async function closeCashSession(
   id: number,
-  data: { closingBalance: number; notes?: string; password?: string; authCode?: string; counted?: CloseCountInput[] } & CashDeviceInput,
+  data: {
+    closingBalance: number;
+    notes?: string;
+    password?: string;
+    authCode?: string;
+    counted?: CloseCountInput[];
+    denominations?: CloseDenominationInput[];
+  } & CashDeviceInput,
   actor?: AuditActor
 ) {
   const db = getTenantDb();
@@ -1544,6 +1711,23 @@ export async function closeCashSession(
 
   const difference = count.closingBalance - toNum(session.expectedBalance);
 
+  const sanitizedDenoms = Array.isArray(data.denominations)
+    ? data.denominations
+        .filter((d) => (d.currency === 'PEN' || d.currency === 'USD') && d.counts && typeof d.counts === 'object')
+        .map((d) => ({
+          currency: d.currency,
+          counts: Object.fromEntries(
+            Object.entries(d.counts).filter(([, qty]) => Number.isFinite(Number(qty)) && Number(qty) > 0).map(([k, qty]) => [k, Math.floor(Number(qty))]),
+          ),
+          total: Number(Number(d.total || 0).toFixed(2)),
+        }))
+        .filter((d) => Object.keys(d.counts).length > 0)
+    : [];
+
+  const breakdownWithDenoms = sanitizedDenoms.length > 0
+    ? { ...count.breakdown, denominations: sanitizedDenoms }
+    : count.breakdown;
+
   const [closed] = await db
     .update(cashSessions)
     .set({
@@ -1551,7 +1735,7 @@ export async function closeCashSession(
       closedBy: closedByName ?? 'sistema',
       closingBalance: round2(count.closingBalance),
       difference: round2(difference),
-      closingBreakdown: count.breakdown,
+      closingBreakdown: breakdownWithDenoms,
       notes: data.notes ?? session.notes,
       closedAt: new Date(),
     })
@@ -1574,6 +1758,85 @@ export async function closeCashSession(
   });
 
   return closed;
+}
+
+// Apertura manual de gaveta sin venta (auditada y parametrizada).
+// Valida turno abierto, impresora de la sucursal con `openDrawer = true`, activación
+// `ENABLE_DRAWER_OPEN_WITHOUT_SALE` y, si `PASSWORD_DRAWER_OPEN` está activa, contraseña de supervisor.
+export async function openCashDrawerWithoutSale(
+  sessionId: number,
+  data: { printerId: number; reason: string; password?: string },
+  actor?: AuditActor,
+) {
+  const db = getTenantDb();
+  const reason = (data.reason ?? '').trim();
+  if (!reason) throw new Error('Indica el motivo para abrir la gaveta');
+
+  const [session] = await db.select().from(cashSessions).where(eq(cashSessions.id, sessionId));
+  if (!session) throw new Error('Sesión no encontrada');
+  if (session.status !== 'open') throw new Error('El turno debe estar abierto para abrir la gaveta');
+
+  const activationsMap = session.registerId != null ? await resolveForRegister(session.registerId) : {};
+  if (!activationsMap.ENABLE_DRAWER_OPEN_WITHOUT_SALE) {
+    throw new Error('La apertura manual de gaveta sin venta no está habilitada para esta caja');
+  }
+
+  const [printer] = await db
+    .select()
+    .from(printers)
+    .where(and(eq(printers.id, data.printerId), eq(printers.branchId, session.branchId), eq(printers.isActive, true)));
+  if (!printer) throw new Error('Impresora no encontrada o inactiva en esta sucursal');
+  if (!printer.openDrawer) throw new Error(`La impresora "${printer.name}" no tiene gaveta configurada`);
+
+  let authorizedById: number | null = null;
+  if (activationsMap.PASSWORD_DRAWER_OPEN) {
+    const pwd = (data.password ?? '').trim();
+    if (!pwd) throw new Error('Se requiere contraseña de supervisor para abrir la gaveta sin venta');
+    const auth = (await authorizeByPassword('caja.abrir_gaveta', pwd))
+      ?? (await authorizeByPassword('seguridad.autorizar_cierre_turno', pwd));
+    if (!auth) throw new Error('Contraseña de autorización inválida');
+    authorizedById = auth.userId;
+  }
+
+  let userName = actor?.userName ?? null;
+  if (!userName && actor?.userId) {
+    const [u] = await db.select({ name: users.name }).from(users).where(eq(users.id, actor.userId));
+    userName = u?.name ?? null;
+  }
+
+  await writeAuditLog({
+    tableName: 'cash_drawer',
+    operation: 'INSERT',
+    recordId: sessionId,
+    afterData: {
+      sessionId,
+      sessionCode: session.code,
+      branchId: session.branchId,
+      registerId: session.registerId,
+      printerId: printer.id,
+      printerName: printer.name,
+      reason: reason.slice(0, 200),
+      authorizedById,
+    },
+    userId: actor?.userId,
+    userName: userName ?? 'sistema',
+    module: 'caja',
+    description: `Apertura manual de gaveta sin venta (${printer.name}): ${reason.slice(0, 180)}`,
+    ipAddress: actor?.ip ?? null,
+  });
+
+  return {
+    ok: true,
+    sessionId,
+    printer: {
+      id: printer.id,
+      name: printer.name,
+      connectionType: printer.connectionType,
+      target: printer.target,
+      paperColumns: printer.paperColumns,
+    },
+    authorizedById,
+  };
 }
 
 type PaymentChangeLine = {

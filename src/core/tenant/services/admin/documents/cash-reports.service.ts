@@ -61,6 +61,7 @@ const isReversal = sql`(${cashMovements.movementType} = 'expense' AND ${cashMove
 const movementConditions = (f: CashReportFilters) => {
   const conditions = [
     eq(cashSessions.branchId, f.branchId),
+    isNull(cashMovements.voidedAt),
     gte(cashMovements.createdAt, f.startDate),
     lte(cashMovements.createdAt, f.endDate),
   ];

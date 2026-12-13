@@ -106,6 +106,8 @@ export const RBAC_ACTIONS: SeedAction[] = [
       { code: 'caja.turnos_multiples', name: 'Abrir turnos en varias cajas', description: 'Estar a la vez en el turno de varias cajas (uno por caja).', order: 9 },
       { code: 'caja.corregir_turno', name: 'Corregir turno', description: 'Corregir el fondo inicial o el efectivo contado de un turno (abierto o cerrado). Queda auditado con motivo.', order: 10 },
       { code: 'caja.reabrir_turno', name: 'Reabrir turno', description: 'Reabrir el último turno cerrado de una caja (si la caja no tiene otro turno abierto). Queda auditado con motivo.', order: 11 },
+      { code: 'caja.anular_movimiento', name: 'Anular ingreso/egreso de caja', description: 'Anular recibos manuales de ingreso o egreso (RI/RE) en un turno abierto. Queda auditado con motivo.', order: 12 },
+      { code: 'caja.abrir_gaveta', name: 'Abrir gaveta sin venta', description: 'Disparar la apertura manual del cajón de efectivo sin venta, registrando motivo en auditoría.', order: 13 },
     ],
   },
   {
@@ -273,6 +275,7 @@ export const RBAC_ROLES: SeedRole[] = [
       'caja.abrir_sesion',
       'caja.cerrar_sesion',
       'caja.registrar_movimiento',
+      'caja.abrir_gaveta',
       'caja.ver_contabilidad',
       'caja.turnos_multiples',
       'mozo.ver_todas_mesas',

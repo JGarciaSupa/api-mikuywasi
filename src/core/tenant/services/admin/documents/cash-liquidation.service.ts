@@ -3,7 +3,7 @@ import {
   cashSessions, cashMovements, cashRegisters, branches, orders, orderSplits, billingDocuments, paymentMethods,
   cashSessionParticipants, cashRegisterDocumentSeries, orderPayments, users as usersTable,
 } from '../../../../../db/tenant/schema';
-import { eq, and, ne, inArray, asc, gte, lte } from 'drizzle-orm';
+import { eq, and, ne, inArray, asc, gte, lte, isNull } from 'drizzle-orm';
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { orderCodeSql } from '../../shared/order-code.service';
 
@@ -83,12 +83,12 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     .where(eq(cashSessionParticipants.sessionId, sessionId))
     .orderBy(asc(cashSessionParticipants.joinedAt));
 
-  // Libro de caja del turno
+  // Libro de caja del turno (excluyendo movimientos manuales anulados)
   const movements = await db
     .select({ movement: cashMovements, trackingCode: orderCodeSql(orders.trackingCode, cashMovements.orderId, cashMovements.splitId), orderTotal: orders.total, orderSessionId: orders.cashSessionId })
     .from(cashMovements)
     .leftJoin(orders, eq(cashMovements.orderId, orders.id))
-    .where(eq(cashMovements.sessionId, sessionId))
+    .where(and(eq(cashMovements.sessionId, sessionId), isNull(cashMovements.voidedAt)))
     .orderBy(asc(cashMovements.createdAt), asc(cashMovements.id));
 
   // Usuarios que registraron operaciones (para el filtro del panel)
@@ -491,6 +491,23 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     difference: session.difference != null ? toNum(session.difference) : null,
   };
 
+  // Desglose de efectivo recibido en moneda extranjera (ej. USD)
+  const foreignCashMap = new Map<string, { currency: string; originalTotal: number; baseTotal: number; count: number }>();
+  for (const { movement: m } of movements) {
+    if (!m.originalCurrency || !m.originalAmount) continue;
+    const isCash = m.isCash != null ? m.isCash : true;
+    if (!isCash) continue;
+    const sign = m.movementType === 'income' || m.movementType === 'deposit' ? 1 : -1;
+    const cur = m.originalCurrency.toUpperCase();
+    const prev = foreignCashMap.get(cur) ?? { currency: cur, originalTotal: 0, baseTotal: 0, count: 0 };
+    prev.originalTotal = round2(prev.originalTotal + sign * toNum(m.originalAmount));
+    prev.baseTotal = round2(prev.baseTotal + sign * toNum(m.amount));
+    prev.count += 1;
+    foreignCashMap.set(cur, prev);
+  }
+  const foreignCurrencyCash = [...foreignCashMap.values()];
+
+
   return {
     session: {
       id: session.id,
@@ -517,6 +534,8 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     otherShiftOrders,
     correlatives,
     summary,
+    foreignCurrencyCash,
+    denominations: session.closingBreakdown?.denominations ?? [],
   };
 }
 

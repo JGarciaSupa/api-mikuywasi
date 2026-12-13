@@ -234,6 +234,39 @@ const activationsData = [
 		order: 7,
 		isActive: true,
 		module: "caja_chica"
+	},
+	{
+		id: 20,
+		code: "ENABLE_DRAWER_OPEN_WITHOUT_SALE",
+		name: "Permitir abrir gaveta sin venta (auditado)",
+		description: "Habilita el botón para abrir el cajón de efectivo sin realizar una venta cuando la impresora de caja tiene gaveta activa. Queda registrado en auditoría.",
+		category: "Seguridad",
+		defaultEnabled: false,
+		order: 7,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 21,
+		code: "PASSWORD_DRAWER_OPEN",
+		name: "Solicitar contraseña para abrir gaveta sin venta",
+		description: "Requiere autorización de supervisor al abrir la gaveta de efectivo sin venta.",
+		category: "Seguridad",
+		defaultEnabled: true,
+		order: 8,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 22,
+		code: "DRAWER_OPEN_ONLY_ON_CASH",
+		name: "Abrir gaveta solo en cobros con efectivo",
+		description: "Cuando la impresora tiene gaveta activa, dispara la apertura automática únicamente si el cobro incluye efectivo (evita abrir en pagos 100% digitales).",
+		category: "Caja",
+		defaultEnabled: true,
+		order: 1,
+		isActive: true,
+		module: "caja_chica"
 	}
 ];
 

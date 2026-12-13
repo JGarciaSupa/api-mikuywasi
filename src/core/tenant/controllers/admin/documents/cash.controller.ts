@@ -264,6 +264,7 @@ export const closeCashSession = async (c: Context) => {
         counted: Array.isArray(body.counted)
           ? body.counted.map((x: { method?: unknown; amount?: unknown }) => ({ method: String(x?.method ?? ''), amount: Number(x?.amount) }))
           : undefined,
+        denominations: Array.isArray(body.denominations) ? body.denominations : undefined,
         geo: parseGeo(body.geo),
         terminalToken: c.req.header('X-Cash-Terminal') ?? null,
         canOperateAnyRegister: hasPermission(c, 'caja.gestionar_cajas'),
@@ -316,12 +317,63 @@ export const addCashMovement = async (c: Context) => {
         orderId: body.orderId,
         reference: body.reference,
         reasonId: body.reasonId != null && body.reasonId !== '' ? Number(body.reasonId) : undefined,
+        beneficiaryName: typeof body.beneficiaryName === 'string' ? body.beneficiaryName : undefined,
+        beneficiaryDoc: typeof body.beneficiaryDoc === 'string' ? body.beneficiaryDoc : undefined,
+        supportingDocType: typeof body.supportingDocType === 'string' ? body.supportingDocType : undefined,
+        supportingDocNumber: typeof body.supportingDocNumber === 'string' ? body.supportingDocNumber : undefined,
+        originalCurrency: typeof body.originalCurrency === 'string' ? body.originalCurrency : undefined,
+        originalAmount: body.originalAmount != null && body.originalAmount !== '' ? parseFloat(body.originalAmount) : undefined,
+        appliedExchangeRate: body.appliedExchangeRate != null && body.appliedExchangeRate !== '' ? parseFloat(body.appliedExchangeRate) : undefined,
       },
       getAuditActor(c)
     );
+    c.set('auditLogged', true);
     return c.json({ success: true, message: 'Movimiento registrado', data }, 201);
   } catch (e) {
     return jsonError(c, e, 'Error al registrar movimiento');
+  }
+};
+
+// POST /cash/sessions/:id/movements/:movementId/void — anulación controlada de RI/RE manual
+export const voidCashMovement = async (c: Context) => {
+  try {
+    const sessionId = parseInt(c.req.param('id') || '0');
+    const movementId = parseInt(c.req.param('movementId') || '0');
+    const body = await c.req.json();
+    const data = await cash.voidCashMovement(
+      sessionId,
+      movementId,
+      {
+        reason: typeof body.reason === 'string' ? body.reason : '',
+        password: typeof body.password === 'string' ? body.password : undefined,
+      },
+      getAuditActor(c),
+    );
+    c.set('auditLogged', true);
+    return c.json({ success: true, message: 'Movimiento anulado', data });
+  } catch (e) {
+    return jsonError(c, e, 'Error al anular movimiento');
+  }
+};
+
+// POST /cash/sessions/:id/drawer/open — apertura manual de gaveta sin venta (auditada)
+export const openCashDrawer = async (c: Context) => {
+  try {
+    const sessionId = parseInt(c.req.param('id') || '0');
+    const body = await c.req.json();
+    const data = await cash.openCashDrawerWithoutSale(
+      sessionId,
+      {
+        printerId: Number(body.printerId),
+        reason: typeof body.reason === 'string' ? body.reason : '',
+        password: typeof body.password === 'string' ? body.password : undefined,
+      },
+      getAuditActor(c),
+    );
+    c.set('auditLogged', true);
+    return c.json({ success: true, message: 'Apertura de gaveta autorizada', data });
+  } catch (e) {
+    return jsonError(c, e, 'Error al autorizar apertura de gaveta');
   }
 };
 
