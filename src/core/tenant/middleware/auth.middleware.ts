@@ -1,5 +1,6 @@
 import type { Context, Next } from 'hono';
 import { verifyAccessToken, type JwtPayload } from '../../../utils/jwt';
+import { hasPermissionLive } from '../../../utils/permissions';
 
 // Extend Hono context variables
 declare module 'hono' {
@@ -46,10 +47,14 @@ export function requirePermission(actionCode: string, subActionCode: string) {
       return;
     }
 
-    // Verificar si tiene el permiso específico
+    // Verificar si tiene el permiso específico en el token; si el token es anterior a un
+    // cambio de rol/deploy, respaldar con permisos en vivo (cacheados 90s) antes de rechazar.
     const actionPerms = payload?.permissions?.[actionCode];
     if (!actionPerms || !actionPerms.includes(subActionCode)) {
-      return c.json({ status: false, message: 'No tienes permisos para realizar esta acción' }, 403);
+      const allowedLive = await hasPermissionLive(c, subActionCode).catch(() => false);
+      if (!allowedLive) {
+        return c.json({ status: false, message: 'No tienes permisos para realizar esta acción' }, 403);
+      }
     }
     
     await next();
