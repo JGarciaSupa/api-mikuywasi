@@ -904,6 +904,13 @@
       "when": 1797200000000,
       "tag": "0128_pos_security_quick_cash",
       "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1797210000000,
+      "tag": "0129_delivery_pro",
+      "breakpoints": true
     }
   ]
 }

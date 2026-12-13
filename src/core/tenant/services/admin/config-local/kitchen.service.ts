@@ -1,4 +1,4 @@
-import { orders, orderItems, orderStationConfirmations, orderItemExtras, productExtras } from '@/db/tenant/schema';
+import { orders, orderItems, orderStationConfirmations, orderItemExtras, productExtras, products, kitchenStations, salesChannels, users } from '@/db/tenant/schema';
 import { eq, asc, inArray, and, isNull } from 'drizzle-orm';
 import { getTenantDb } from '@/utils/tenant-context';
 import { resolveEffectiveStations } from './kitchen-station.service';
@@ -165,11 +165,30 @@ export const getActiveKitchenOrders = async (branchId: number) => {
   const allItems = await db
     .select()
     .from(orderItems)
-    .where(and(inArray(orderItems.orderId, orderIds), isNull(orderItems.deletedAt)));
+    .where(and(inArray(orderItems.orderId, orderIds), isNull(orderItems.deletedAt), eq(orderItems.isHeld, false)));
 
   const productIds = [...new Set(allItems.map((i) => i.productId).filter((id): id is number => id != null))];
+  const channelIds = [...new Set(activeOrders.map((o) => o.salesChannelId).filter((id): id is number => id != null))];
+  const waiterIds = [...new Set(activeOrders.map((o) => o.waiterId).filter((id): id is number => id != null))];
 
-  const stationsByProduct = await resolveEffectiveStations(db, productIds, branchId);
+  const [stationsByProduct, productPrepRows, branchStations, channelRows, waiterRows] = await Promise.all([
+    resolveEffectiveStations(db, productIds, branchId),
+    productIds.length
+      ? db.select({ id: products.id, prepTimeMinutes: products.prepTimeMinutes }).from(products).where(inArray(products.id, productIds))
+      : Promise.resolve([]),
+    db.select({ id: kitchenStations.id, targetPrepMinutes: kitchenStations.targetPrepMinutes }).from(kitchenStations).where(eq(kitchenStations.branchId, branchId)),
+    channelIds.length
+      ? db.select({ id: salesChannels.id, classificationCode: salesChannels.classificationCode }).from(salesChannels).where(inArray(salesChannels.id, channelIds))
+      : Promise.resolve([]),
+    waiterIds.length
+      ? db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, waiterIds))
+      : Promise.resolve([]),
+  ]);
+
+  const productPrepMap = new Map(productPrepRows.map((p) => [p.id, p.prepTimeMinutes]));
+  const stationPrepMap = new Map(branchStations.map((s) => [s.id, s.targetPrepMinutes]));
+  const channelClassMap = new Map(channelRows.map((c) => [c.id, c.classificationCode]));
+  const waiterNameMap = new Map(waiterRows.map((w) => [w.id, w.name]));
 
   const itemIds = allItems.map((i) => i.id);
   const extrasRows = itemIds.length
@@ -204,17 +223,47 @@ export const getActiveKitchenOrders = async (branchId: number) => {
     confirmedByOrder.set(c.orderId, list);
   }
 
-  return activeOrders.map(order => ({
-    ...order,
-    confirmedStationIds: confirmedByOrder.get(order.id) ?? [],
-    items: allItems
-      .filter(item => item.orderId === order.id)
-      .map((item) => ({
-        ...item,
-        stationIds: item.productId ? (stationsByProduct.get(item.productId) ?? []) : [],
-        extras: extrasByItem.get(item.id) ?? [],
-      })),
-  }));
+  const nowMs = Date.now();
+  return activeOrders
+    .filter((order) => {
+      if (!order.isScheduled) return true;
+      if (order.scheduleReleasedAt != null) return true;
+      if (!order.scheduledFor) return true;
+      const releaseAtMs = new Date(order.scheduledFor).getTime() - (order.scheduleLeadMinutes ?? 30) * 60_000;
+      return nowMs >= releaseAtMs;
+    })
+    .map(order => {
+      const orderVisibleItems = allItems
+        .filter(item => item.orderId === order.id)
+        .map((item) => {
+          const stIds = item.productId ? (stationsByProduct.get(item.productId) ?? []) : [];
+          const prodPrep = item.productId ? productPrepMap.get(item.productId) : null;
+          const stPrep = stIds.length
+            ? Math.max(...stIds.map((sid) => stationPrepMap.get(sid) ?? 15))
+            : 15;
+          const targetPrepMinutes = prodPrep ?? stPrep ?? 15;
+          return {
+            ...item,
+            stationIds: stIds,
+            targetPrepMinutes,
+            extras: extrasByItem.get(item.id) ?? [],
+          };
+        });
+
+      const orderTargetPrepMinutes = orderVisibleItems.length
+        ? Math.max(...orderVisibleItems.map((i) => i.targetPrepMinutes))
+        : 15;
+
+      return {
+        ...order,
+        waiterName: order.waiterId ? (waiterNameMap.get(order.waiterId) ?? null) : null,
+        channelClassificationCode: order.salesChannelId ? (channelClassMap.get(order.salesChannelId) ?? null) : null,
+        orderTargetPrepMinutes,
+        confirmedStationIds: confirmedByOrder.get(order.id) ?? [],
+        items: orderVisibleItems,
+      };
+    })
+    .filter((o) => o.items.length > 0);
 };
 
 /**

@@ -269,6 +269,19 @@ export const RBAC_ACTIONS: SeedAction[] = [
       { code: 'reservas.cancelar', name: 'Cancelar reservas o marcar no-show', description: 'Cancelar reservas existentes o marcar inasistencia (no-show) liberando la mesa.', order: 3 },
     ],
   },
+  {
+    code: 'delivery',
+    name: 'Delivery Pro y Motorizados',
+    description: 'Zonas y tarifas de envío, despacho a motorizados, liquidación de efectivo y pedidos programados.',
+    icon: 'Bike',
+    order: 13,
+    subActions: [
+      { code: 'delivery.ver', name: 'Ver tablero Delivery Pro', description: 'Consultar tablero de despacho, pedidos programados, zonas y liquidaciones.', order: 1 },
+      { code: 'delivery.despachar', name: 'Despachar y asignar motorizados', description: 'Asignar motorizado, entregar fondo de vuelto, marcar entrega y liberar pedidos programados.', order: 2 },
+      { code: 'delivery.liquidar', name: 'Liquidar motorizados', description: 'Cerrar rendición de efectivo y cuadre de pedidos entregados por motorizado.', order: 3 },
+      { code: 'delivery.zonas', name: 'Gestionar zonas y tarifas de delivery', description: 'Crear, editar y activar zonas de cobertura y tarifas de envío por sucursal.', order: 4 },
+    ],
+  },
 ];
 
 // Entra al catálogo, pero ningún rol base lo trae. Gerencia lo marca en su rol.
@@ -322,6 +335,9 @@ export const RBAC_ROLES: SeedRole[] = [
       'reservas.ver',
       'reservas.gestionar',
       'reservas.cancelar',
+      'delivery.ver',
+      'delivery.despachar',
+      'delivery.liquidar',
       'caja.ver_contabilidad',
       'caja.turnos_multiples',
       'mozo.ver_todas_mesas',
@@ -417,6 +433,17 @@ export const RBAC_ROLES: SeedRole[] = [
       'reportes.productos_rentabilidad',
       'reportes.costos_inventario',
       'reportes.exportar',
+    ],
+  },
+  {
+    code: 'rol_repartidor',
+    name: 'Motorizado / Repartidor',
+    description: 'Repartidor de delivery propio: consulta sus envíos asignados y confirma entregas.',
+    subActionCodes: [
+      'delivery.ver',
+      'delivery.despachar',
+      'pedidos.ver_lista',
+      'pedidos.ver_detalle',
     ],
   },
 ];

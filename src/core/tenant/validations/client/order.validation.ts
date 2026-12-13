@@ -31,6 +31,10 @@ export const createOrderSchema = z.object({
   notes: z.string().max(255, 'La nota debe tener menos de 255 caracteres').optional().nullable(),
 
   deliveryFee: z.number().min(0).optional().default(0),
+  deliveryZoneId: z.number().int().positive().optional().nullable(),
+  isScheduled: z.boolean().optional().default(false),
+  scheduledFor: z.string().optional().nullable(),
+  scheduleLeadMinutes: z.number().int().min(5).max(240).optional().default(30),
   retentionPercentage: z.number().min(0).max(100).optional().default(0),
   retentionAmount: z.number().min(0).optional().default(0),
 

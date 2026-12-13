@@ -792,11 +792,20 @@ export const updateOrderPaymentStatus = async (
 
   if (order.tableId) {
     if (!wasPaid && paymentStatus === 'paid') {
+      const nowPaid = new Date();
       await db.update(tables).set({
         statusCode: 'dirty',
-        statusUpdatedAt: new Date(),
-        updatedAt: new Date()
+        statusUpdatedAt: nowPaid,
+        updatedAt: nowPaid,
       }).where(eq(tables.id, order.tableId));
+      // Si la mesa tenía mesas físicas juntadas antes de consumir, liberarlas/marcarlas sucias juntas
+      await db.update(tables).set({
+        parentTableId: null,
+        statusCode: 'dirty',
+        currentReservationNote: null,
+        statusUpdatedAt: nowPaid,
+        updatedAt: nowPaid,
+      }).where(eq(tables.parentTableId, order.tableId));
     } else if (paymentStatus === 'review_pending') {
       await db.update(tables).set({
         statusCode: 'payment_pending',

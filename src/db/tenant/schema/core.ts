@@ -556,6 +556,16 @@ export const orders = pgTable('orders', {
 
 	trackingCode: varchar('tracking_code', { length: 20 }).unique(),
 	driverId: integer('driver_id').references(() => users.id), // Repartidor de esta sede
+	// Delivery Pro (Bloque 2B): zona de cobertura, despacho/entrega, fondo de vuelto, liquidación y pedidos programados
+	deliveryZoneId: integer('delivery_zone_id'), // FK lógica a delivery_zones
+	dispatchedAt: timestamp('dispatched_at', { withTimezone: true }),
+	deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+	driverCashFloat: decimal('driver_cash_float', { precision: 10, scale: 2 }).default('0.00').notNull(),
+	driverSettlementId: integer('driver_settlement_id'), // FK lógica a driver_settlements
+	isScheduled: boolean('is_scheduled').default(false).notNull(),
+	scheduledFor: timestamp('scheduled_for', { withTimezone: true }),
+	scheduleLeadMinutes: integer('schedule_lead_minutes').default(30).notNull(),
+	scheduleReleasedAt: timestamp('schedule_released_at', { withTimezone: true }),
 	// Mozo asignado al pedido cuando el canal de venta lo activa/exige (isWaiterEnabled/requireWaiter).
 	waiterId: integer('waiter_id').references(() => users.id),
 	// Turno del mozo que generó el pedido (para trazabilidad de ventas por vendedor).

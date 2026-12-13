@@ -11,3 +11,4 @@ export * from './schema/mail';
 export * from './schema/advances';
 export * from './schema/receivables';
 export * from './schema/reservations';
+export * from './schema/delivery';
