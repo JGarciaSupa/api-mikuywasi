@@ -3,6 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { getTenantDb } from '@/utils/tenant-context';
 import { toNum, roundMoney } from '../warehouse/shared/numbers';
 import { recordOrderMultiPaymentIncome, getActiveSessionForUserInBranch } from './cash.service';
+import { getOrderAppliedAdvances } from './advances.service';
 import type { AuditActor } from '../warehouse/types';
 
 export interface OrderPaymentLineInput {
@@ -50,9 +51,12 @@ export async function payOrderWithMultiplePayments(
   }
 
   const baseAmount = roundMoney(toNum(order.subtotal) + toNum(order.deliveryFee), 2);
+  const appliedAdvances = await getOrderAppliedAdvances(orderId, null).catch(() => []);
+  const appliedAdvancesTotal = roundMoney(appliedAdvances.reduce((acc, a) => acc + toNum(a.amount), 0), 2);
+  const remainingAmount = Math.max(0, roundMoney(baseAmount - appliedAdvancesTotal, 2));
   const paidSum = roundMoney(lines.reduce((s, l) => s + l.amount, 0), 2);
-  if (Math.abs(paidSum - baseAmount) > 0.009) {
-    throw new Error(`La suma de los pagos (S/ ${paidSum.toFixed(2)}) debe ser igual al total a cobrar (S/ ${baseAmount.toFixed(2)})`);
+  if (Math.abs(paidSum - remainingAmount) > 0.009) {
+    throw new Error(`La suma de los pagos (S/ ${paidSum.toFixed(2)}) debe ser igual al saldo pendiente a cobrar (S/ ${remainingAmount.toFixed(2)})`);
   }
 
   const cajeraSession = await getActiveSessionForUserInBranch(actor?.userId, order.branchId);

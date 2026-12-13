@@ -28,8 +28,9 @@ export const cashRegisterDocumentSeries = pgTable('cash_register_document_series
 export const billingDocuments = pgTable('billing_documents', {
 	id: serial('id').primaryKey(),
 	branchId: integer('branch_id').notNull().references(() => branches.id), // Documento emitido desde esta sede
-	orderId: varchar('order_id', { length: 12 }).notNull().references(() => orders.id),
+	orderId: varchar('order_id', { length: 12 }).references(() => orders.id),
 	splitId: integer('split_id').references(() => orderSplits.id),
+	isAdvanceDocument: boolean('is_advance_document').default(false).notNull(),
 	seriesId: integer('series_id').notNull().references(() => cashRegisterDocumentSeries.id),
 	documentType: varchar('document_type', { length: 20,
 		enum: ['factura', 'boleta', 'nota_de_venta', 'nota_de_credito', 'cortesia'] as const }).notNull(),

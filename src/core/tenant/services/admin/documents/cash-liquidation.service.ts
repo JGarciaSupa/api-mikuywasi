@@ -2,6 +2,7 @@ import { getSessionCourtesies } from './courtesy.service';
 import {
   cashSessions, cashMovements, cashRegisters, branches, orders, orderSplits, billingDocuments, paymentMethods,
   cashSessionParticipants, cashRegisterDocumentSeries, orderPayments, users as usersTable,
+  customerAdvances, customerAdvanceApplications,
 } from '../../../../../db/tenant/schema';
 import { eq, and, ne, inArray, asc, gte, lte, isNull } from 'drizzle-orm';
 import { getTenantDb } from '../../../../../utils/tenant-context';
@@ -57,7 +58,7 @@ export interface LiquidationMethodGroup {
   rows: LiquidationPaymentRow[];
 }
 
-const docKey = (orderId: string, splitId: number | null) => `${orderId}:${splitId ?? ''}`;
+const docKey = (orderId: string | null, splitId: number | null) => `${orderId ?? ''}:${splitId ?? ''}`;
 
 /**
  * Liquidación del turno `sessionId`. `user` (opcional) filtra por el usuario que registró
@@ -168,6 +169,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     .map((m) => docKey(m.movement.orderId!, m.movement.splitId)));
   const paidOrders = new Set(paidOrderIds);
   const belongs = (d: (typeof docs)[number]) => {
+    if (!d.orderId) return false;
     if (paidKeys.has(docKey(d.orderId, d.splitId)) || (d.splitId == null && paidOrders.has(d.orderId))) return true;
     return d.orderSessionId === sessionId && d.paymentPending;
   };
@@ -507,6 +509,42 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
   }
   const foreignCurrencyCash = [...foreignCashMap.values()];
 
+  // Anticipos recibidos y aplicados durante este turno (los aplicados NO suman efectivo duplicado)
+  const receivedAdvances = await db
+    .select({
+      id: customerAdvances.id,
+      code: customerAdvances.code,
+      customerName: customerAdvances.customerName,
+      amount: customerAdvances.amount,
+      paymentMethod: customerAdvances.paymentMethod,
+      createdAt: customerAdvances.createdAt,
+      createdBy: customerAdvances.createdBy,
+    })
+    .from(customerAdvances)
+    .where(eq(customerAdvances.cashSessionId, sessionId))
+    .orderBy(asc(customerAdvances.createdAt));
+
+  const appliedAdvances = await db
+    .select({
+      id: customerAdvanceApplications.id,
+      advanceCode: customerAdvances.code,
+      customerName: customerAdvances.customerName,
+      orderId: customerAdvanceApplications.orderId,
+      amount: customerAdvanceApplications.amount,
+      appliedAt: customerAdvanceApplications.appliedAt,
+      appliedBy: customerAdvanceApplications.appliedBy,
+    })
+    .from(customerAdvanceApplications)
+    .innerJoin(customerAdvances, eq(customerAdvanceApplications.advanceId, customerAdvances.id))
+    .where(and(eq(customerAdvanceApplications.cashSessionId, sessionId), isNull(customerAdvanceApplications.reversedAt)))
+    .orderBy(asc(customerAdvanceApplications.appliedAt));
+
+  const advancesSummary = {
+    received: receivedAdvances.map((a) => ({ ...a, amount: toNum(a.amount) })),
+    applied: appliedAdvances.map((a) => ({ ...a, amount: toNum(a.amount) })),
+    receivedTotal: round2(receivedAdvances.reduce((acc, a) => acc + toNum(a.amount), 0)),
+    appliedTotal: round2(appliedAdvances.reduce((acc, a) => acc + toNum(a.amount), 0)),
+  };
 
   return {
     session: {
@@ -527,6 +565,9 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     users: [...users].sort((a, b) => a.localeCompare(b)),
     documents: documentRows,
     payments: { cash: cashGroups, other: otherGroups },
+    foreignCurrencyCash,
+    denominations: session.closingBreakdown?.denominations ?? [],
+    advances: advancesSummary,
     expenses,
     incomes,
     discounts,
@@ -534,8 +575,6 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     otherShiftOrders,
     correlatives,
     summary,
-    foreignCurrencyCash,
-    denominations: session.closingBreakdown?.denominations ?? [],
   };
 }
 

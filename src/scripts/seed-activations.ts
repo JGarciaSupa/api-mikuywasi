@@ -267,6 +267,28 @@ const activationsData = [
 		order: 1,
 		isActive: true,
 		module: "caja_chica"
+	},
+	{
+		id: 23,
+		code: "ENABLE_CUSTOMER_ADVANCES",
+		name: "Habilitar módulo de Anticipos (adelantos y señas)",
+		description: "Permite registrar anticipos de clientes en caja, emitir recibo ANT y cruzar el saldo al cobrar en POS sin duplicar ingresos en caja.",
+		category: "Caja",
+		defaultEnabled: false,
+		order: 2,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 24,
+		code: "PASSWORD_REFUND_ADVANCE",
+		name: "Solicitar contraseña para devolver o anular anticipos",
+		description: "Exige contraseña de supervisor al devolver saldo de un anticipo o anularlo.",
+		category: "Seguridad",
+		defaultEnabled: true,
+		order: 9,
+		isActive: true,
+		module: "caja_chica"
 	}
 ];
 

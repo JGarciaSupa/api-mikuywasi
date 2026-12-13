@@ -531,6 +531,12 @@ export const updateOrderStatus = async (id: string, status: string) => {
     const { reverseDischargeForOrder } = await import('../warehouse/sales-discharge.service');
     await reverseDischargeForOrder(id);
     await restoreProductStockForOrder(db, id);
+    try {
+      const { reverseOrderAdvanceApplications } = await import('./advances.service');
+      await reverseOrderAdvanceApplications(id, 'Anulación de pedido');
+    } catch (e) {
+      console.error('No se pudo revertir anticipos del pedido anulado', id, e);
+    }
 
     const [currentOrder] = await db.select({ tableId: orders.tableId }).from(orders).where(eq(orders.id, id));
     if (currentOrder?.tableId) {

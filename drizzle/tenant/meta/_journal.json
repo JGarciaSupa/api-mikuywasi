@@ -848,6 +848,20 @@
       "when": 1797120000000,
       "tag": "0120_caja_pro",
       "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1797130000000,
+      "tag": "0121_customer_advances",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1797140000000,
+      "tag": "0122_billing_advance_docs",
+      "breakpoints": true
     }
   ]
 }

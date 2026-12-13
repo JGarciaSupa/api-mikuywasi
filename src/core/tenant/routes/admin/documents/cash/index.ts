@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { authMiddleware, requirePermission } from '../../../../middleware/auth.middleware';
 import * as cash from '../../../../controllers/admin/documents/cash.controller';
+import * as advances from '../../../../controllers/admin/documents/advances.controller';
 import {
   getCashReportSummaryController,
   getCashReportSessionsController,
@@ -47,5 +48,14 @@ routes.post('/sessions/:id/movements', requirePermission('caja', 'caja.registrar
 routes.post('/sessions/:id/movements/:movementId/void', requirePermission('caja', 'caja.anular_movimiento'), cash.voidCashMovement);
 routes.post('/sessions/:id/drawer/open', requirePermission('caja', 'caja.abrir_gaveta'), cash.openCashDrawer);
 routes.post('/refund', cash.refundOrder);
+
+// Anticipos de clientes (Adelantos / Señas)
+routes.get('/advances', requirePermission('caja', 'caja.ver_anticipos'), advances.listAdvances);
+routes.get('/advances/order/:orderId', requirePermission('caja', 'caja.ver_anticipos'), advances.getOrderAdvances);
+routes.get('/advances/:id', requirePermission('caja', 'caja.ver_anticipos'), advances.getAdvanceById);
+routes.post('/advances', requirePermission('caja', 'caja.registrar_anticipo'), advances.createAdvance);
+routes.post('/advances/:id/apply', requirePermission('caja', 'caja.aplicar_anticipo'), advances.applyAdvance);
+routes.delete('/advances/applications/:applicationId', requirePermission('caja', 'caja.aplicar_anticipo'), advances.unapplyAdvance);
+routes.post('/advances/:id/refund', requirePermission('caja', 'caja.devolver_anticipo'), advances.refundAdvance);
 
 export default routes;
