@@ -827,6 +827,90 @@
       "when": 1796509688446,
       "tag": "0117_item_and_split_discounts",
       "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1796540047325,
+      "tag": "0118_analytics_360_audit_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1796600000000,
+      "tag": "0119_tax_profile_contact",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1797120000000,
+      "tag": "0120_caja_pro",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1797130000000,
+      "tag": "0121_customer_advances",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1797140000000,
+      "tag": "0122_billing_advance_docs",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1797150000000,
+      "tag": "0123_accounts_receivable",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1797160000000,
+      "tag": "0124_customer_tax_doc_credit",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1797170000000,
+      "tag": "0125_reservations_waitlist",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1797180000000,
+      "tag": "0126_salon_pro",
+      "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1797190000000,
+      "tag": "0127_table_grouping",
+      "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1797200000000,
+      "tag": "0128_pos_security_quick_cash",
+      "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1797210000000,
+      "tag": "0129_delivery_pro",
+      "breakpoints": true
     }
   ]
 }

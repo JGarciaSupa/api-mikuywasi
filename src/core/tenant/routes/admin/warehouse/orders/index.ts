@@ -3,6 +3,7 @@ import {
   markOrderItemsDispatchedController,
 } from '../../../../controllers/admin/documents/order-dispatch.controller';
 import { getOrderVoidTicketController } from '../../../../controllers/admin/documents/order-void-ticket.controller';
+import { logOrderPrebillPrintController } from '../../../../controllers/admin/documents/order-prebill.controller';
 import {
   getComandaReprintPreviewController,
   requestComandaReprintController,
@@ -36,6 +37,13 @@ import {
 } from '../../../../controllers/admin/documents/order-transfer.controller';
 import { moveOrderToTableController } from '../../../../controllers/admin/documents/order-move.controller';
 import {
+  mergeOrdersController,
+  changeOrderWaiterController,
+  updateOrderItemCourseController,
+  fireOrderItemsController,
+  authorizeMinConsumptionWaiverController,
+} from '../../../../controllers/admin/documents/order-salon-pro.controller';
+import {
   getOrdersReportSummaryController,
   getOrdersReportBreakdownController,
   getOrdersReportProductsController,
@@ -68,6 +76,11 @@ routes.get('/transferable', requirePermission('pedidos', 'pedidos.transferir'), 
 routes.post('/:id/transfer', requirePermission('pedidos', 'pedidos.transferir'), transferOrderController);
 routes.post('/:id/return', requirePermission('pedidos', 'pedidos.transferir'), returnOrderController);
 routes.patch('/:id/move-to-table', requirePermission('pedidos', 'pedidos.mover_mesa'), moveOrderToTableController);
+routes.post('/:id/merge', requirePermission('pedidos', 'pedidos.unir_mesas'), mergeOrdersController);
+routes.patch('/:id/waiter', requirePermission('pedidos', 'pedidos.cambiar_mozo'), changeOrderWaiterController);
+routes.patch('/:id/items/:itemId/course', requirePermission('pedidos', 'pedidos.hold_fire'), updateOrderItemCourseController);
+routes.post('/:id/fire-items', requirePermission('pedidos', 'pedidos.hold_fire'), fireOrderItemsController);
+routes.post('/authorize-min-consumption', authorizeMinConsumptionWaiverController);
 
 // Reportes agregados (registrados antes de /:id para no colisionar)
 routes.get('/reports/summary', getOrdersReportSummaryController);
@@ -79,6 +92,7 @@ routes.get('/reports/export', getOrdersReportExportController);
 routes.get('/:id/dispatch-payload', getOrderDispatchPayloadController);
 routes.post('/:id/mark-dispatched', markOrderItemsDispatchedController);
 routes.get('/:id/void-ticket', getOrderVoidTicketController);
+routes.post('/:id/prebill-log', logOrderPrebillPrintController);
 
 // Reimpresión autorizada de comandas (solo papel; sin efecto en inventario ni KDS)
 routes.get('/:id/reprint-preview', getComandaReprintPreviewController);

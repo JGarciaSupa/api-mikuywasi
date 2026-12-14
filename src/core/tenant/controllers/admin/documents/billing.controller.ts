@@ -211,6 +211,9 @@ export const preflightDocumentController = async (c: Context) => {
     if (body.paymentPending === true && !(await hasPermissionLive(c, PENDING_PAYMENT_PERMISSION))) {
       return c.json({ success: false, message: 'No tienes permiso para registrar ventas con pago pendiente' }, 403);
     }
+    if (body.paymentTerms?.mode === 'credit' && !(await hasPermissionLive(c, 'cxc.vender_credito'))) {
+      return c.json({ success: false, message: 'No tienes permiso para emitir ventas al crédito' }, 403);
+    }
     const result = await billingService.preflightDocument({
       ...body,
       splitId: body.splitId ?? null,
@@ -241,6 +244,9 @@ export const createDocumentController = async (c: Context) => {
     const payload = c.get('jwtPayload') as { userId?: number; username?: string } | undefined;
     if (body.paymentPending === true && !(await hasPermissionLive(c, PENDING_PAYMENT_PERMISSION))) {
       return c.json({ success: false, message: 'No tienes permiso para registrar ventas con pago pendiente' }, 403);
+    }
+    if (body.paymentTerms?.mode === 'credit' && !(await hasPermissionLive(c, 'cxc.vender_credito'))) {
+      return c.json({ success: false, message: 'No tienes permiso para emitir ventas al crédito' }, 403);
     }
     const result = await billingService.createDocument({
       ...body,

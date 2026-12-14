@@ -4,6 +4,13 @@ import { validationHook } from '../../hook';
 
 const shapeSchema = z.enum(['square', 'round']);
 
+const minConsumptionSchema = z
+  .union([z.number(), z.string()])
+  .transform((v) => (v === '' ? null : Number(v)))
+  .refine((v) => v === null || (Number.isFinite(v) && v >= 0), 'El consumo mínimo debe ser mayor o igual a 0')
+  .nullable()
+  .optional();
+
 export const createTableSchema = z.object({
   name: z.string().min(1, 'El nombre es requerido').max(50, 'El nombre no puede exceder los 50 caracteres'),
   branchId: z.number({ error: 'La sucursal es requerida' }).int().positive('La sucursal es requerida'),
@@ -11,6 +18,7 @@ export const createTableSchema = z.object({
   shape: shapeSchema.optional().default('square'),
   // salón obligatorio y válido
   salonId: z.string({ error: 'Debes seleccionar un salón obligatorio' }).uuid('El salón es inválido'),
+  minConsumption: minConsumptionSchema,
 });
 
 export const updateTableSchema = z.object({
@@ -19,6 +27,7 @@ export const updateTableSchema = z.object({
   shape: shapeSchema.optional(),
   // no-nulable = no se puede quitar el salón de una mesa una vez asignado
   salonId: z.string().uuid('El salón es inválido').optional(),
+  minConsumption: minConsumptionSchema,
 });
 
 // Actualización liviana de posición: se llama en cada "soltar" del arrastre en el

@@ -104,6 +104,9 @@ export interface ComprobantePayload {
   };
   // Recargo al consumo: cargo global catálogo 53 código '46' (no afecta la base del IGV)
   cargos?: { motivo: string; factor: number; monto: number; monto_base: number }[];
+  // Factura al Crédito SUNAT (solo tipo_doc '01'): FormaPagoCredito + Cuota001..N
+  monto_credito?: number;
+  cuotas?: { monto: number; fecha_pago: string }[];
   detalles: DetallePayload[];
   leyenda?: string;           // texto en letras del total
 }

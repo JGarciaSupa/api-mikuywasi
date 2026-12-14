@@ -1,5 +1,5 @@
 import { salons, tables, orders } from '@/db/tenant/schema';
-import { eq, sql, count } from 'drizzle-orm';
+import { eq, sql, count, and, inArray } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { getTenantDb } from '@/utils/tenant-context';
 import { getCachedTableStatusesMap } from '@/core/master/services/table-statuses.service';
@@ -67,7 +67,7 @@ export async function getTableById(id: number) {
 /**
  * Crear una nueva mesa con slug autogenerado y reintentos en caso de colisión
  */
-export async function createTable(data: { name: string; branchId: number; capacity?: number; shape?: 'square' | 'round'; salonId: string }) {
+export async function createTable(data: { name: string; branchId: number; capacity?: number; shape?: 'square' | 'round'; salonId: string; minConsumption?: number | null }) {
   const db = getTenantDb();
   const branchId = data.branchId;
 
@@ -89,6 +89,7 @@ export async function createTable(data: { name: string; branchId: number; capaci
         capacity: data.capacity ?? 1,
         shape: data.shape ?? 'square',
         salonId: data.salonId,
+        minConsumption: data.minConsumption != null && data.minConsumption > 0 ? data.minConsumption.toFixed(2) : null,
       }).returning();
 
       return newTable;
@@ -113,7 +114,7 @@ export async function createTable(data: { name: string; branchId: number; capaci
 /**
  * Actualizar una mesa existente
  */
-export async function updateTable(id: number, data: { name: string; capacity?: number; shape?: 'square' | 'round'; salonId?: string | null }) {
+export async function updateTable(id: number, data: { name: string; capacity?: number; shape?: 'square' | 'round'; salonId?: string | null; minConsumption?: number | null }) {
   const db = getTenantDb();
 
   if (data.salonId === null) {
@@ -127,10 +128,16 @@ export async function updateTable(id: number, data: { name: string; capacity?: n
     await assertSalonInBranch(data.salonId, table.branchId);
   }
 
+  const { minConsumption, ...rest } = data;
+  const setData: Record<string, unknown> = { ...rest, updatedAt: new Date() };
+  if (minConsumption !== undefined) {
+    setData.minConsumption = minConsumption != null && minConsumption > 0 ? minConsumption.toFixed(2) : null;
+  }
+
   try {
     const [updatedTable] = await db
       .update(tables)
-      .set({ ...data, updatedAt: new Date() })
+      .set(setData)
       .where(eq(tables.id, id))
       .returning();
     return updatedTable;
@@ -224,5 +231,118 @@ export async function updateTableStatus(id: number, statusCode: string, reservat
       updatedAt: updatedTable.statusUpdatedAt
     }
   };
+}
+
+/**
+ * Juntar mesas físicas ANTES de consumir (ej. familia de 10 junta Mesa 1 + Mesa 2 + Mesa 3).
+ * Las mesas secundarias quedan bloqueadas/ocupadas y apuntando a la mesa principal via parent_table_id.
+ */
+export async function groupTables(parentTableId: number, childTableIds: number[]) {
+  const db = getTenantDb();
+  const uniqueChildIds = [...new Set(childTableIds.filter((id) => Number.isInteger(id) && id > 0 && id !== parentTableId))];
+  if (uniqueChildIds.length === 0) {
+    throw new Error('Selecciona al menos una mesa adicional para juntar');
+  }
+
+  const [parent] = await db.select().from(tables).where(eq(tables.id, parentTableId));
+  if (!parent) throw new Error('Mesa principal no encontrada');
+  if (parent.parentTableId != null) {
+    throw new Error(`"${parent.name}" ya está unida a otra mesa; sepárala primero o agrupa desde la mesa principal`);
+  }
+
+  const children = await db.select().from(tables).where(inArray(tables.id, uniqueChildIds));
+  if (children.length !== uniqueChildIds.length) {
+    throw new Error('Una o más mesas seleccionadas no existen');
+  }
+
+  for (const ch of children) {
+    if (ch.branchId !== parent.branchId) {
+      throw new Error(`La mesa "${ch.name}" pertenece a otra sucursal`);
+    }
+    if (parent.salonId && ch.salonId && ch.salonId !== parent.salonId) {
+      throw new Error(`Solo se pueden juntar mesas físicas del mismo salón ("${ch.name}" pertenece a otro salón)`);
+    }
+    if (ch.parentTableId != null && ch.parentTableId !== parentTableId) {
+      throw new Error(`La mesa "${ch.name}" ya está unida a otra mesa`);
+    }
+    // Verificar que la mesa secundaria no tenga un pedido abierto
+    const [activeOrder] = await db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(and(eq(orders.tableId, ch.id), inArray(orders.status, ['pending', 'confirmed', 'preparing', 'ready_for_pickup'])))
+      .limit(1);
+    if (activeOrder) {
+      throw new Error(`La mesa "${ch.name}" ya tiene un pedido activo; usa "Unir mesas" desde el pedido para fusionar cuentas`);
+    }
+  }
+
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(tables)
+      .set({
+        parentTableId,
+        statusCode: 'seated',
+        currentReservationNote: `Unida a ${parent.name}`,
+        statusUpdatedAt: now,
+        updatedAt: now,
+      })
+      .where(inArray(tables.id, uniqueChildIds));
+
+    if (parent.statusCode === 'available' || parent.statusCode === 'dirty') {
+      await tx
+        .update(tables)
+        .set({ statusCode: 'seated', statusUpdatedAt: now, updatedAt: now })
+        .where(eq(tables.id, parentTableId));
+    }
+  });
+
+  const combinedCapacity = (parent.capacity ?? 1) + children.reduce((acc, c) => acc + (c.capacity ?? 1), 0);
+  return {
+    parentTableId,
+    parentName: parent.name,
+    childTableIds: uniqueChildIds,
+    childNames: children.map((c) => c.name),
+    combinedCapacity,
+  };
+}
+
+/**
+ * Separar mesas físicas: si se llama sobre una mesa secundaria, la suelta a ella;
+ * si se llama sobre la mesa principal, suelta todas las mesas unidas a ella.
+ */
+export async function ungroupTables(tableId: number) {
+  const db = getTenantDb();
+  const [target] = await db.select().from(tables).where(eq(tables.id, tableId));
+  if (!target) throw new Error('Mesa no encontrada');
+
+  const now = new Date();
+  if (target.parentTableId != null) {
+    await db
+      .update(tables)
+      .set({
+        parentTableId: null,
+        statusCode: 'available',
+        currentReservationNote: null,
+        statusUpdatedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(tables.id, tableId));
+    return { ungroupedCount: 1 };
+  }
+
+  const released = await db
+    .update(tables)
+    .set({
+      parentTableId: null,
+      statusCode: 'available',
+      currentReservationNote: null,
+      statusUpdatedAt: now,
+      updatedAt: now,
+    })
+    .where(eq(tables.parentTableId, tableId))
+    .returning({ id: tables.id });
+
+  return { ungroupedCount: released.length };
 }
 

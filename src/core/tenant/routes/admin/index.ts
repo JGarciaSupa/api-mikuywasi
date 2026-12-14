@@ -36,6 +36,9 @@ import reasons from "./config-local/reasons";
 import activations from "./config-local/activations";
 import sunat from "./documents/sunat";
 import exchangeRates from "./config-local/exchange-rates";
+import reports from "./reports";
+import reservations from "./documents/reservations";
+import delivery from "./documents/delivery";
 
 import { adminLimiter } from "../limiter";
 import { tenantContextMiddleware } from "../../middleware/tenant-context.middleware";
@@ -86,5 +89,8 @@ routes.route('/reasons', reasons);
 routes.route('/activations', activations);
 routes.route('/sunat', sunat);
 routes.route('/exchange-rates', exchangeRates);
+routes.route('/reports', reports);
+routes.route('/reservations', reservations);
+routes.route('/delivery', delivery);
 
 export default routes;

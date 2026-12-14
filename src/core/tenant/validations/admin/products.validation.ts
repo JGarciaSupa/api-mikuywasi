@@ -66,6 +66,11 @@ export const productSchema = z.object({
     (val) => (val === '' || val === undefined || val === null ? null : val),
     z.coerce.number().int('El stock debe ser un número entero').min(0, 'El stock no puede ser negativo').nullable()
   ).optional(),
+  // Tiempo estimado de preparación en minutos (opcional; vacío = hereda SLA de su estación de cocina).
+  prepTimeMinutes: z.preprocess(
+    (val) => (val === '' || val === undefined || val === null ? null : val),
+    z.coerce.number().int('El tiempo debe ser entero').min(1, 'Mínimo 1 minuto').max(240, 'Máximo 240 minutos').nullable()
+  ).optional(),
 });
 
 export const updateProductSchema = productSchema.partial();

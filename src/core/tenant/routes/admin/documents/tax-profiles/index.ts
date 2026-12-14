@@ -9,6 +9,7 @@ routes.use('*', authMiddleware);
 routes.get('/', taxProfiles.searchTaxProfilesController);
 routes.get('/find', taxProfiles.findTaxProfileController);
 routes.post('/resolve', taxProfiles.resolveTaxProfileController);
+routes.patch('/:id', taxProfiles.updateTaxProfileController);
 routes.delete('/:id', taxProfiles.deleteTaxProfileController);
 
 export default routes;

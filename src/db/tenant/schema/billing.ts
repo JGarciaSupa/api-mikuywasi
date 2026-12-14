@@ -28,8 +28,9 @@ export const cashRegisterDocumentSeries = pgTable('cash_register_document_series
 export const billingDocuments = pgTable('billing_documents', {
 	id: serial('id').primaryKey(),
 	branchId: integer('branch_id').notNull().references(() => branches.id), // Documento emitido desde esta sede
-	orderId: varchar('order_id', { length: 12 }).notNull().references(() => orders.id),
+	orderId: varchar('order_id', { length: 12 }).references(() => orders.id),
 	splitId: integer('split_id').references(() => orderSplits.id),
+	isAdvanceDocument: boolean('is_advance_document').default(false).notNull(),
 	seriesId: integer('series_id').notNull().references(() => cashRegisterDocumentSeries.id),
 	documentType: varchar('document_type', { length: 20,
 		enum: ['factura', 'boleta', 'nota_de_venta', 'nota_de_credito', 'cortesia'] as const }).notNull(),
@@ -52,6 +53,9 @@ export const billingDocuments = pgTable('billing_documents', {
 	taxAmount: decimal('tax_amount', { precision: 12, scale: 2 }).notNull(),
 	total: decimal('total', { precision: 12, scale: 2 }).notNull(),
 	currency: varchar('currency', { length: 10 }).notNull().default('PEN'),
+	// Condición de pago SUNAT (Contado vs Crédito) y snapshot de cuotas para PDF/ticket/auditoría
+	paymentCondition: varchar('payment_condition', { length: 15, enum: ['cash', 'credit'] as const }).notNull().default('cash'),
+	creditInstallments: jsonb('credit_installments').$type<{ number: number; amount: number; dueDate: string }[]>(),
 
 	// Snapshot del anexo/código de establecimiento SUNAT de la sucursal al momento de
 	// emitir (igual criterio que buyerName/buyerAddress: se congela, no se referencia,
@@ -98,6 +102,7 @@ export const billingDocuments = pgTable('billing_documents', {
 	voidedTicket: varchar('voided_ticket', { length: 60 }),
 	voidedSunatStatus: varchar('voided_sunat_status', { length: 20 }),
 	voidedBy: varchar('voided_by', { length: 100 }), // usuario que anuló (mismo criterio que created_by)
+	reprintCount: integer('reprint_count').notNull().default(0),
 	createdBy: varchar('created_by', { length: 100 }),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
@@ -156,6 +161,24 @@ export const voidAuthorizations = pgTable('void_authorizations', {
 	requestTokenHashUnique: uniqueIndex('void_authorizations_request_token_hash_idx').on(table.requestTokenHash),
 	orderIdx: index('void_authorizations_order_idx').on(table.orderId),
 	documentIdx: index('void_authorizations_document_idx').on(table.documentId),
+}));
+
+// Auditoría de reimpresiones de comprobantes de venta (Boleta / Factura / Ticket).
+export const billingDocumentReprints = pgTable('billing_document_reprints', {
+	id: serial('id').primaryKey(),
+	branchId: integer('branch_id').notNull().references(() => branches.id, { onDelete: 'cascade' }),
+	billingDocumentId: integer('billing_document_id').notNull().references(() => billingDocuments.id, { onDelete: 'cascade' }),
+	orderId: varchar('order_id', { length: 12 }).references(() => orders.id, { onDelete: 'set null' }),
+	documentNumber: varchar('document_number', { length: 40 }).notNull(),
+	copyNumber: integer('copy_number').notNull(),
+	channel: varchar('channel', { length: 20 }).notNull().default('thermal'), // 'thermal' | 'pdf'
+	reason: varchar('reason', { length: 250 }),
+	reprintedById: integer('reprinted_by_id').references(() => users.id, { onDelete: 'set null' }),
+	authorizedById: integer('authorized_by_id').references(() => users.id, { onDelete: 'set null' }),
+	reprintedAt: timestamp('reprinted_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+	branchDateIdx: index('billing_doc_reprints_branch_date_idx').on(table.branchId, table.reprintedAt),
+	docIdx: index('billing_doc_reprints_doc_idx').on(table.billingDocumentId),
 }));
 
 // ── Relations Billing ────────────────────────────────────────────────────────

@@ -159,6 +159,9 @@ export const users = pgTable('users', {
 	id: serial('id').primaryKey(),
 	username: varchar('username', { length: 50 }).notNull().unique(),
 	password: varchar('password', { length: 255 }).notNull(),
+	// PIN rápido de autorización táctil en POS (4-6 dígitos, hash bcrypt). Nullable = no configurado.
+	posPinHash: varchar('pos_pin_hash', { length: 255 }),
+	posPinUpdatedAt: timestamp('pos_pin_updated_at', { withTimezone: true }),
 	name: varchar('name', { length: 255 }).notNull(),
 	image: text('image'),
 	// Borrado lógico: null = activo. Un usuario "eliminado" conserva su fila
@@ -251,6 +254,8 @@ export const salons = pgTable('salons', {
 	id: uuid('id').primaryKey().defaultRandom(),
 	branchId: integer('branch_id').notNull().references(() => branches.id, { onDelete: 'cascade' }),
 	name: varchar('name', { length: 100 }).notNull(), // Ej: 'Terraza', 'Salón Principal'
+	// Consumo mínimo sugerido/exigido por defecto para las mesas de este salón (ej. Box VIP / Terraza).
+	minConsumption: decimal('min_consumption', { precision: 10, scale: 2 }),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
@@ -273,11 +278,16 @@ export const tables = pgTable('restaurant_tables', {
 	statusCode: varchar('status_code', { length: 50 }).default('available').notNull(),
 	statusUpdatedAt: timestamp('status_updated_at', { withTimezone: true }).defaultNow(),
 	currentReservationNote: varchar('current_reservation_note', { length: 255 }),
+	// Consumo mínimo específico de esta mesa (si está definido, sobreescribe al del salón).
+	minConsumption: decimal('min_consumption', { precision: 10, scale: 2 }),
+	// Juntar mesas físicas antes de consumir: si está seteado, esta mesa está unida a la mesa principal.
+	parentTableId: integer('parent_table_id'),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
 	branchIdx: index('restaurant_tables_branch_idx').on(table.branchId),
 	salonIdx: index('restaurant_tables_salon_idx').on(table.salonId),
+	parentIdx: index('restaurant_tables_parent_idx').on(table.parentTableId),
 	branchNameUniqueIdx: uniqueIndex('restaurant_tables_branch_name_unique_idx').on(table.branchId, table.name),
 }));
 
@@ -336,6 +346,12 @@ export const products = pgTable('products', {
 	allowSellWithoutStock: boolean('allow_sell_without_stock').default(false).notNull(),
 	// Stock manual del producto (independiente del almacén/insumos). null = sin límite de stock.
 	stock: integer('stock'),
+	// Costo estándar de respaldo para productos sin receta (ej. bebidas de reventa) en Ingeniería de Menú.
+	standardCost: decimal('standard_cost', { precision: 10, scale: 4 }),
+	// Bandera para medir venta sugestiva (upselling) en productividad de mozos.
+	isUpsell: boolean('is_upsell').default(false).notNull(),
+	// Tiempo estimado de preparación en minutos (opcional; si es null hereda kitchen_stations.target_prep_minutes).
+	prepTimeMinutes: integer('prep_time_minutes'),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
@@ -430,6 +446,8 @@ export const kitchenStations = pgTable('kitchen_stations', {
 	printerId: integer('printer_id').references(() => printers.id, { onDelete: 'set null' }),
 	name: varchar('name', { length: 100 }).notNull(),
 	code: varchar('code', { length: 30 }).notNull(), // Ej: 'BAR', 'COCINA-CALIENTE' — único POR sucursal, no global
+	// Tiempo objetivo (SLA) de despacho en minutos para tableros y reportes KDS.
+	targetPrepMinutes: integer('target_prep_minutes').default(15).notNull(),
 	isActive: boolean('is_active').default(true).notNull(),
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
@@ -538,6 +556,16 @@ export const orders = pgTable('orders', {
 
 	trackingCode: varchar('tracking_code', { length: 20 }).unique(),
 	driverId: integer('driver_id').references(() => users.id), // Repartidor de esta sede
+	// Delivery Pro (Bloque 2B): zona de cobertura, despacho/entrega, fondo de vuelto, liquidación y pedidos programados
+	deliveryZoneId: integer('delivery_zone_id'), // FK lógica a delivery_zones
+	dispatchedAt: timestamp('dispatched_at', { withTimezone: true }),
+	deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+	driverCashFloat: decimal('driver_cash_float', { precision: 10, scale: 2 }).default('0.00').notNull(),
+	driverSettlementId: integer('driver_settlement_id'), // FK lógica a driver_settlements
+	isScheduled: boolean('is_scheduled').default(false).notNull(),
+	scheduledFor: timestamp('scheduled_for', { withTimezone: true }),
+	scheduleLeadMinutes: integer('schedule_lead_minutes').default(30).notNull(),
+	scheduleReleasedAt: timestamp('schedule_released_at', { withTimezone: true }),
 	// Mozo asignado al pedido cuando el canal de venta lo activa/exige (isWaiterEnabled/requireWaiter).
 	waiterId: integer('waiter_id').references(() => users.id),
 	// Turno del mozo que generó el pedido (para trazabilidad de ventas por vendedor).
@@ -588,12 +616,20 @@ export const orders = pgTable('orders', {
 	// cierra en 0 sin ingreso de caja y se emite un documento interno de cortesía (CT).
 	// courtesyAmount = valor de referencia de todo lo regalado (pedido completo o productos sueltos).
 	isCourtesy: boolean('is_courtesy').default(false).notNull(),
+	courtesyCategory: varchar('courtesy_category', { length: 30 }), // 'client_courtesy' | 'staff_consumption' | 'promo'
+	beneficiaryUserId: integer('beneficiary_user_id').references(() => users.id, { onDelete: 'set null' }),
 	courtesyAmount: decimal('courtesy_amount', { precision: 12, scale: 2 }).default('0.00').notNull(),
 	courtesyReasonId: integer('courtesy_reason_id'), // FK lógica a reasons
 	courtesyMotivo: varchar('courtesy_motivo', { length: 200 }),
 	courtesyById: integer('courtesy_by_id').references(() => users.id),
 	courtesyAuthorizedById: integer('courtesy_authorized_by_id').references(() => users.id),
 	courtesyAt: timestamp('courtesy_at', { withTimezone: true }),
+
+	// Auditoría operativa para tableros y reportes 360°
+	completedAt: timestamp('completed_at', { withTimezone: true }),
+	prebillPrintCount: integer('prebill_print_count').default(0).notNull(),
+	// Cuando un pedido se une a otro (Unir Mesas), guarda el ID del pedido destino.
+	mergedIntoOrderId: varchar('merged_into_order_id', { length: 12 }),
 
 	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 	updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
@@ -606,6 +642,9 @@ export const orders = pgTable('orders', {
 	transferredSessionIdx: index('orders_transferred_session_idx').on(table.transferredSessionId),
 	// Reportes y listados filtran siempre por sucursal + rango de fechas
 	branchCreatedAtIdx: index('orders_branch_created_at_idx').on(table.branchId, table.createdAt),
+	branchStatusCreatedIdx: index('orders_branch_status_created_idx').on(table.branchId, table.status, table.createdAt),
+	branchChannelCreatedIdx: index('orders_branch_channel_created_idx').on(table.branchId, table.salesChannelId, table.createdAt),
+	branchWaiterCreatedIdx: index('orders_branch_waiter_created_idx').on(table.branchId, table.waiterId, table.createdAt),
 }));
 
 // Cuentas separadas dentro de un pedido (para dividir la facturación)
@@ -675,7 +714,14 @@ export const orderItems = pgTable('order_items', {
 	discountScope: varchar('discount_scope', { length: 10 }), // 'global' | 'item' | null
 	// ─── Despacho a cocina e impresión física ────────────────────────────────
 	sentToKitchen: boolean('sent_to_kitchen').default(false).notNull(),
+	sentToKitchenAt: timestamp('sent_to_kitchen_at', { withTimezone: true }),
+	kitchenStationId: integer('kitchen_station_id').references(() => kitchenStations.id, { onDelete: 'set null' }),
 	printedAt: timestamp('printed_at', { withTimezone: true }),
+	// Hold & Fire (tiempos de cocina): 1=1er Tiempo/Entrada, 2=2do Tiempo/Fondo, 3=3er Tiempo/Postre.
+	// Si isHeld=true el ítem queda retenido (oculto en KDS) hasta pulsar "Marchar".
+	courseNumber: integer('course_number').default(1).notNull(),
+	isHeld: boolean('is_held').default(false).notNull(),
+	firedAt: timestamp('fired_at', { withTimezone: true }),
 	// ─── Preparación en cocina (KDS) ─────────────────────────────────────────
 	// Unidades de la línea que cocina ya terminó. 0 = pendiente; >= quantity = línea
 	// lista. Se guarda la cantidad (no un booleano) para poder sacar 2 de 3 hamburguesas
@@ -688,6 +734,8 @@ export const orderItems = pgTable('order_items', {
 	// Cortesía de la línea: totalPrice queda en 0 y courtesyAmount guarda su valor de referencia.
 	// No va al comprobante SUNAT; se documenta en el documento interno de cortesía del pedido.
 	isCourtesy: boolean('is_courtesy').default(false).notNull(),
+	courtesyCategory: varchar('courtesy_category', { length: 30 }), // 'client_courtesy' | 'staff_consumption' | 'promo'
+	beneficiaryUserId: integer('beneficiary_user_id').references(() => users.id, { onDelete: 'set null' }),
 	courtesyAmount: decimal('courtesy_amount', { precision: 10, scale: 2 }).default('0.00').notNull(),
 	courtesyReasonId: integer('courtesy_reason_id'), // FK lógica a reasons
 	courtesyMotivo: varchar('courtesy_motivo', { length: 200 }),
@@ -704,17 +752,22 @@ export const orderItems = pgTable('order_items', {
 	// La cocina consulta siempre "ítems de estos pedidos y su avance de preparación".
 	orderPreparedIdx: index('order_items_order_prepared_idx').on(table.orderId, table.preparedQty),
 	sentToKitchenIdx: index('order_items_sent_to_kitchen_idx').on(table.orderId, table.sentToKitchen),
+	stationSentIdx: index('order_items_station_sent_idx').on(table.kitchenStationId, table.sentToKitchenAt),
 }));
 
-// Log de ítems anulados (soft-delete). El order_item permanece con deleted_at seteado;
-// aquí queda el detalle: motivo, quién ejecutó y quién autorizó por contraseña.
+// Log de ítems anulados (soft-delete o eliminación pre-cocina).
+// Registra si ocurrió antes o después de enviar a cocina, motivo, solicitante y autorizador.
 export const ordersItemsDeleted = pgTable('orders_items_deleted', {
 	id: serial('id').primaryKey(),
+	branchId: integer('branch_id').references(() => branches.id, { onDelete: 'cascade' }),
 	orderId: varchar('order_id', { length: 12 }).notNull().references(() => orders.id, { onDelete: 'cascade' }),
 	orderItemId: integer('order_item_id').notNull().references(() => orderItems.id, { onDelete: 'cascade' }),
 	// Cantidad anulada en este evento. En anulación total = cantidad completa de la línea;
 	// en anulación parcial = solo la porción anulada (la línea conserva el resto).
 	quantity: integer('quantity'),
+	wasSentToKitchen: boolean('was_sent_to_kitchen').default(true).notNull(),
+	productNameSnapshot: varchar('product_name_snapshot', { length: 150 }),
+	unitPriceSnapshot: decimal('unit_price_snapshot', { precision: 10, scale: 2 }),
 	reasonId: integer('reason_id'), // FK lógica a reasons (si el motivo vino del catálogo)
 	motivo: varchar('motivo', { length: 200 }),
 	deletedById: integer('deleted_by_id').references(() => users.id),      // ejecutó
@@ -723,6 +776,24 @@ export const ordersItemsDeleted = pgTable('orders_items_deleted', {
 }, (table) => ({
 	orderIdx: index('orders_items_deleted_order_idx').on(table.orderId),
 	itemIdx: index('orders_items_deleted_item_idx').on(table.orderItemId),
+	branchCreatedIdx: index('orders_items_deleted_branch_created_idx').on(table.branchId, table.createdAt),
+}));
+
+// Auditoría de impresiones/reimpresiones de pre-cuenta (antifraude previo al cobro).
+export const prebillPrintLogs = pgTable('prebill_print_logs', {
+	id: serial('id').primaryKey(),
+	branchId: integer('branch_id').notNull().references(() => branches.id, { onDelete: 'cascade' }),
+	orderId: varchar('order_id', { length: 12 }).notNull().references(() => orders.id, { onDelete: 'cascade' }),
+	splitId: integer('split_id').references(() => orderSplits.id, { onDelete: 'set null' }),
+	tableId: integer('table_id').references(() => tables.id, { onDelete: 'set null' }),
+	printNumber: integer('print_number').default(1).notNull(),
+	printedById: integer('printed_by_id').references(() => users.id, { onDelete: 'set null' }),
+	printerId: integer('printer_id').references(() => printers.id, { onDelete: 'set null' }),
+	orderTotalSnapshot: decimal('order_total_snapshot', { precision: 10, scale: 2 }).default('0.00').notNull(),
+	createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+	branchCreatedIdx: index('prebill_print_logs_branch_created_idx').on(table.branchId, table.createdAt),
+	orderIdx: index('prebill_print_logs_order_idx').on(table.orderId),
 }));
 
 // Auditoría de reimpresiones físicas de comanda (solo papel; cero efecto en stock y KDS).
@@ -870,4 +941,13 @@ export const comandaReprintLogsRelations = relations(comandaReprintLogs, ({ one,
 export const comandaReprintLogItemsRelations = relations(comandaReprintLogItems, ({ one }) => ({
 	reprintLog: one(comandaReprintLogs, { fields: [comandaReprintLogItems.reprintLogId], references: [comandaReprintLogs.id] }),
 	orderItem: one(orderItems, { fields: [comandaReprintLogItems.orderItemId], references: [orderItems.id] }),
+}));
+
+export const prebillPrintLogsRelations = relations(prebillPrintLogs, ({ one }) => ({
+	branch: one(branches, { fields: [prebillPrintLogs.branchId], references: [branches.id] }),
+	order: one(orders, { fields: [prebillPrintLogs.orderId], references: [orders.id] }),
+	split: one(orderSplits, { fields: [prebillPrintLogs.splitId], references: [orderSplits.id] }),
+	table: one(tables, { fields: [prebillPrintLogs.tableId], references: [tables.id] }),
+	printedBy: one(users, { fields: [prebillPrintLogs.printedById], references: [users.id] }),
+	printer: one(printers, { fields: [prebillPrintLogs.printerId], references: [printers.id] }),
 }));

@@ -2,8 +2,9 @@ import { getSessionCourtesies } from './courtesy.service';
 import {
   cashSessions, cashMovements, cashRegisters, branches, orders, orderSplits, billingDocuments, paymentMethods,
   cashSessionParticipants, cashRegisterDocumentSeries, orderPayments, users as usersTable,
+  customerAdvances, customerAdvanceApplications, accountsReceivable, arPayments,
 } from '../../../../../db/tenant/schema';
-import { eq, and, ne, inArray, asc, gte, lte } from 'drizzle-orm';
+import { eq, and, ne, inArray, asc, gte, lte, isNull } from 'drizzle-orm';
 import { getTenantDb } from '../../../../../utils/tenant-context';
 import { orderCodeSql } from '../../shared/order-code.service';
 
@@ -57,7 +58,7 @@ export interface LiquidationMethodGroup {
   rows: LiquidationPaymentRow[];
 }
 
-const docKey = (orderId: string, splitId: number | null) => `${orderId}:${splitId ?? ''}`;
+const docKey = (orderId: string | null, splitId: number | null) => `${orderId ?? ''}:${splitId ?? ''}`;
 
 /**
  * Liquidación del turno `sessionId`. `user` (opcional) filtra por el usuario que registró
@@ -83,12 +84,12 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     .where(eq(cashSessionParticipants.sessionId, sessionId))
     .orderBy(asc(cashSessionParticipants.joinedAt));
 
-  // Libro de caja del turno
+  // Libro de caja del turno (excluyendo movimientos manuales anulados)
   const movements = await db
     .select({ movement: cashMovements, trackingCode: orderCodeSql(orders.trackingCode, cashMovements.orderId, cashMovements.splitId), orderTotal: orders.total, orderSessionId: orders.cashSessionId })
     .from(cashMovements)
     .leftJoin(orders, eq(cashMovements.orderId, orders.id))
-    .where(eq(cashMovements.sessionId, sessionId))
+    .where(and(eq(cashMovements.sessionId, sessionId), isNull(cashMovements.voidedAt)))
     .orderBy(asc(cashMovements.createdAt), asc(cashMovements.id));
 
   // Usuarios que registraron operaciones (para el filtro del panel)
@@ -168,6 +169,7 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     .map((m) => docKey(m.movement.orderId!, m.movement.splitId)));
   const paidOrders = new Set(paidOrderIds);
   const belongs = (d: (typeof docs)[number]) => {
+    if (!d.orderId) return false;
     if (paidKeys.has(docKey(d.orderId, d.splitId)) || (d.splitId == null && paidOrders.has(d.orderId))) return true;
     return d.orderSessionId === sessionId && d.paymentPending;
   };
@@ -446,11 +448,24 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
   const otherGroups = byMethod.filter((g) => !g.isCash);
   const pending = validDocs.filter((d) => d.paymentPending);
 
+  // Propinas descontadas por egresos de cambio de forma de pago de turnos cerrados
+  const paymentChangeOutTips = round2(
+    movements
+      .filter(({ movement: m }) =>
+        m.movementType === 'expense' &&
+        m.reference === 'cambio_forma_pago' &&
+        toNum(m.tipAmount) > 0 &&
+        matchesUser(userOf(null, null, m.createdBy)),
+      )
+      .reduce((acc, { movement: m }) => acc + toNum(m.tipAmount), 0),
+  );
+  const netTips = round2(sum(byMethod, (g) => g.tips) - paymentChangeOutTips);
+
   const summary = {
     collected: sum(byMethod, (g) => g.amount),
     collectedCash: sum(cashGroups, (g) => g.amount),
     collectedOther: sum(otherGroups, (g) => g.amount),
-    tips: sum(byMethod, (g) => g.tips),
+    tips: netTips,
     // Cobrado sin propinas (lo que corresponde a ventas)
     collectedSales: round2(sum(byMethod, (g) => g.amount) - sum(byMethod, (g) => g.tips)),
     retention: sum(byMethod, (g) => g.retention),
@@ -478,6 +493,105 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     difference: session.difference != null ? toNum(session.difference) : null,
   };
 
+  // Desglose de efectivo recibido en moneda extranjera (ej. USD)
+  const foreignCashMap = new Map<string, { currency: string; originalTotal: number; baseTotal: number; count: number }>();
+  for (const { movement: m } of movements) {
+    if (!m.originalCurrency || !m.originalAmount) continue;
+    const isCash = m.isCash != null ? m.isCash : true;
+    if (!isCash) continue;
+    const sign = m.movementType === 'income' || m.movementType === 'deposit' ? 1 : -1;
+    const cur = m.originalCurrency.toUpperCase();
+    const prev = foreignCashMap.get(cur) ?? { currency: cur, originalTotal: 0, baseTotal: 0, count: 0 };
+    prev.originalTotal = round2(prev.originalTotal + sign * toNum(m.originalAmount));
+    prev.baseTotal = round2(prev.baseTotal + sign * toNum(m.amount));
+    prev.count += 1;
+    foreignCashMap.set(cur, prev);
+  }
+  const foreignCurrencyCash = [...foreignCashMap.values()];
+
+  // Anticipos recibidos y aplicados durante este turno (los aplicados NO suman efectivo duplicado)
+  const receivedAdvances = await db
+    .select({
+      id: customerAdvances.id,
+      code: customerAdvances.code,
+      customerName: customerAdvances.customerName,
+      amount: customerAdvances.amount,
+      paymentMethod: customerAdvances.paymentMethod,
+      createdAt: customerAdvances.createdAt,
+      createdBy: customerAdvances.createdBy,
+    })
+    .from(customerAdvances)
+    .where(eq(customerAdvances.cashSessionId, sessionId))
+    .orderBy(asc(customerAdvances.createdAt));
+
+  const appliedAdvances = await db
+    .select({
+      id: customerAdvanceApplications.id,
+      advanceCode: customerAdvances.code,
+      customerName: customerAdvances.customerName,
+      orderId: customerAdvanceApplications.orderId,
+      amount: customerAdvanceApplications.amount,
+      appliedAt: customerAdvanceApplications.appliedAt,
+      appliedBy: customerAdvanceApplications.appliedBy,
+    })
+    .from(customerAdvanceApplications)
+    .innerJoin(customerAdvances, eq(customerAdvanceApplications.advanceId, customerAdvances.id))
+    .where(and(eq(customerAdvanceApplications.cashSessionId, sessionId), isNull(customerAdvanceApplications.reversedAt)))
+    .orderBy(asc(customerAdvanceApplications.appliedAt));
+
+  const advancesSummary = {
+    received: receivedAdvances.map((a) => ({ ...a, amount: toNum(a.amount) })),
+    applied: appliedAdvances.map((a) => ({ ...a, amount: toNum(a.amount) })),
+    receivedTotal: round2(receivedAdvances.reduce((acc, a) => acc + toNum(a.amount), 0)),
+    appliedTotal: round2(appliedAdvances.reduce((acc, a) => acc + toNum(a.amount), 0)),
+  };
+
+  // Ventas al crédito originadas en este turno (informativo: no suman efectivo al turno)
+  const sessionCreditSales = await db
+    .select({
+      id: accountsReceivable.id,
+      code: accountsReceivable.code,
+      customerName: accountsReceivable.customerName,
+      documentNumber: accountsReceivable.documentNumber,
+      totalAmount: accountsReceivable.totalAmount,
+      dueDate: accountsReceivable.dueDate,
+      createdAt: accountsReceivable.createdAt,
+      createdBy: accountsReceivable.createdBy,
+    })
+    .from(accountsReceivable)
+    .where(and(eq(accountsReceivable.cashSessionId, sessionId), ne(accountsReceivable.status, 'voided')))
+    .orderBy(asc(accountsReceivable.createdAt));
+
+  // Abonos de cuentas por cobrar recibidos en este turno (sí ingresan dinero real al turno)
+  const sessionArCollections = await db
+    .select({
+      id: arPayments.id,
+      receivableCode: accountsReceivable.code,
+      customerName: accountsReceivable.customerName,
+      documentNumber: accountsReceivable.documentNumber,
+      paymentMethod: arPayments.paymentMethod,
+      amount: arPayments.amount,
+      reference: arPayments.reference,
+      paidAt: arPayments.paidAt,
+      createdBy: arPayments.createdBy,
+    })
+    .from(arPayments)
+    .innerJoin(accountsReceivable, eq(arPayments.receivableId, accountsReceivable.id))
+    .where(and(eq(arPayments.cashSessionId, sessionId), isNull(arPayments.reversedAt)))
+    .orderBy(asc(arPayments.paidAt));
+
+  const creditSalesSummary = {
+    count: sessionCreditSales.length,
+    total: round2(sessionCreditSales.reduce((acc, r) => acc + toNum(r.totalAmount), 0)),
+    items: sessionCreditSales.map((r) => ({ ...r, totalAmount: toNum(r.totalAmount) })),
+  };
+
+  const arCollectionsSummary = {
+    count: sessionArCollections.length,
+    total: round2(sessionArCollections.reduce((acc, r) => acc + toNum(r.amount), 0)),
+    items: sessionArCollections.map((r) => ({ ...r, amount: toNum(r.amount) })),
+  };
+
   return {
     session: {
       id: session.id,
@@ -497,6 +611,11 @@ export async function getCashSessionLiquidation(sessionId: number, user?: string
     users: [...users].sort((a, b) => a.localeCompare(b)),
     documents: documentRows,
     payments: { cash: cashGroups, other: otherGroups },
+    foreignCurrencyCash,
+    denominations: session.closingBreakdown?.denominations ?? [],
+    advances: advancesSummary,
+    creditSales: creditSalesSummary,
+    arCollections: arCollectionsSummary,
     expenses,
     incomes,
     discounts,

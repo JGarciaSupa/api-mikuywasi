@@ -40,6 +40,10 @@ import {
   getBillingReportExportController,
   getSalesRegisterController,
 } from '../../../../controllers/admin/documents/billing-reports.controller';
+import {
+  registerBillingReprintController,
+  listBillingReprintsController,
+} from '../../../../controllers/admin/documents/billing-reprints.controller';
 
 const routes = new Hono();
 
@@ -85,6 +89,8 @@ routes.post('/documents/:id/retry', requirePermission('facturacion', 'facturacio
 routes.post('/documents/:id/consult-sunat', requirePermission('facturacion', 'facturacion.emitir'), consultSunatController);
 routes.patch('/documents/:id/collected', markDocumentCollectedController);
 routes.get('/documents/:id/diagnose', diagnoseDocumentController);
+routes.post('/documents/:id/reprint', registerBillingReprintController);
+routes.get('/reprints', listBillingReprintsController);
 routes.post('/documents/:id/credit-note', createNotaCreditoDirectaController);
 routes.post('/credit-note/external', createNotaCreditoExternaController);
 

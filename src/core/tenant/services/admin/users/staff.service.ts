@@ -102,6 +102,7 @@ export async function getStaffList(currentUserId: number, params: StaffQueryInpu
       name: users.name,
       username: users.username,
       image: users.image,
+      posPinUpdatedAt: users.posPinUpdatedAt,
       createdAt: users.createdAt,
       updatedAt: users.updatedAt,
       role: {
@@ -119,7 +120,11 @@ export async function getStaffList(currentUserId: number, params: StaffQueryInpu
     .orderBy(desc(users.createdAt));
 
   return {
-    items: items.map(item => ({ ...item, image: getImageUrl(item.image) })),
+    items: items.map(item => ({
+      ...item,
+      hasPosPin: item.posPinUpdatedAt != null,
+      image: getImageUrl(item.image),
+    })),
     total: totalResult.total,
     pages: Math.ceil(totalResult.total / params.limit),
     currentPage: params.page,
@@ -193,4 +198,48 @@ export async function deleteStaff(id: number, actor?: RbacActor) {
 
   const { password: _, ...safeUser } = deletedUser;
   return safeUser;
+}
+
+/**
+ * Configura o elimina el PIN rápido táctil (4–6 dígitos) de autorización POS para un usuario.
+ * Permite que un supervisor autorice anulaciones, descuentos, gaveta o reimpresiones en 1 segundo.
+ */
+export async function updateStaffPosPin(
+  id: number,
+  pin: string | null,
+  actor?: RbacActor & { userId?: number },
+) {
+  const db = getTenantDb();
+
+  const [existingUser] = await db.select().from(users).where(eq(users.id, id));
+  if (!existingUser || existingUser.deletedAt) throw new Error('Usuario no encontrado');
+
+  // El propio usuario puede configurar su PIN, o un administrador que gestione al usuario
+  if (actor?.userId !== id) {
+    await assertCanManageUser(actor, id);
+  }
+
+  const trimmed = pin == null ? null : String(pin).trim();
+  if (trimmed !== null && trimmed !== '' && !/^\d{4,6}$/.test(trimmed)) {
+    throw new Error('El PIN rápido debe tener entre 4 y 6 dígitos numéricos');
+  }
+
+  const clearPin = trimmed === null || trimmed === '';
+  const now = new Date();
+  const [updated] = await db
+    .update(users)
+    .set({
+      posPinHash: clearPin ? null : await Bun.password.hash(trimmed!, 'bcrypt'),
+      posPinUpdatedAt: clearPin ? null : now,
+      updatedAt: now,
+    })
+    .where(eq(users.id, id))
+    .returning({ id: users.id, name: users.name, posPinUpdatedAt: users.posPinUpdatedAt });
+
+  return {
+    id: updated.id,
+    name: updated.name,
+    hasPosPin: updated.posPinUpdatedAt != null,
+    posPinUpdatedAt: updated.posPinUpdatedAt,
+  };
 }

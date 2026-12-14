@@ -24,7 +24,7 @@ export const reasons = pgTable('reasons', {
 	// cash_expense / cash_income = Categorías de egresos e ingresos de caja (movimientos manuales)
 	// comanda_reprint = Motivos para reimprimir comandas en cocina/bar
 	type: varchar('type', { length: 20,
-		enum: ['courtesy', 'order_cancel', 'document_void', 'discount', 'payment_change', 'cash_expense', 'cash_income', 'comanda_reprint'] as const }).notNull(),
+		enum: ['courtesy', 'staff_consumption', 'order_cancel', 'document_void', 'discount', 'payment_change', 'cash_expense', 'cash_income', 'comanda_reprint'] as const }).notNull(),
 	description: varchar('description', { length: 50 }).notNull(),
 	longDescription: varchar('long_description', { length: 150 }),
 	// TOPE (monto máximo). Solo courtesy y discount; en discount es por pedido.

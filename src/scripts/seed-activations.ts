@@ -234,6 +234,105 @@ const activationsData = [
 		order: 7,
 		isActive: true,
 		module: "caja_chica"
+	},
+	{
+		id: 20,
+		code: "ENABLE_DRAWER_OPEN_WITHOUT_SALE",
+		name: "Permitir abrir gaveta sin venta (auditado)",
+		description: "Habilita el botón para abrir el cajón de efectivo sin realizar una venta cuando la impresora de caja tiene gaveta activa. Queda registrado en auditoría.",
+		category: "Seguridad",
+		defaultEnabled: false,
+		order: 7,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 21,
+		code: "PASSWORD_DRAWER_OPEN",
+		name: "Solicitar contraseña para abrir gaveta sin venta",
+		description: "Requiere autorización de supervisor al abrir la gaveta de efectivo sin venta.",
+		category: "Seguridad",
+		defaultEnabled: true,
+		order: 8,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 22,
+		code: "DRAWER_OPEN_ONLY_ON_CASH",
+		name: "Abrir gaveta solo en cobros con efectivo",
+		description: "Cuando la impresora tiene gaveta activa, dispara la apertura automática únicamente si el cobro incluye efectivo (evita abrir en pagos 100% digitales).",
+		category: "Caja",
+		defaultEnabled: true,
+		order: 1,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 23,
+		code: "ENABLE_CUSTOMER_ADVANCES",
+		name: "Habilitar módulo de Anticipos (adelantos y señas)",
+		description: "Permite registrar anticipos de clientes en caja, emitir recibo ANT y cruzar el saldo al cobrar en POS sin duplicar ingresos en caja.",
+		category: "Caja",
+		defaultEnabled: false,
+		order: 2,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 24,
+		code: "PASSWORD_REFUND_ADVANCE",
+		name: "Solicitar contraseña para devolver o anular anticipos",
+		description: "Exige contraseña de supervisor al devolver saldo de un anticipo o anularlo.",
+		category: "Seguridad",
+		defaultEnabled: true,
+		order: 9,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 25,
+		code: "ENABLE_ACCOUNTS_RECEIVABLE",
+		name: "Habilitar Cuentas por Cobrar y Ventas al Crédito",
+		description: "Permite vender al crédito a clientes con línea aprobada, emitir Facturas al Crédito SUNAT con cuotas y cobrar abonos en caja.",
+		category: "Caja",
+		defaultEnabled: false,
+		order: 3,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 26,
+		code: "BLOCK_CREDIT_ON_OVERDUE",
+		name: "Bloquear ventas al crédito con cuotas vencidas",
+		description: "Impide emitir nuevas ventas al crédito a un cliente mientras tenga cuentas por cobrar vencidas.",
+		category: "Seguridad",
+		defaultEnabled: true,
+		order: 10,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 27,
+		code: "PASSWORD_REVERSE_AR_PAYMENT",
+		name: "Solicitar contraseña para revertir abonos de CxC",
+		description: "Exige contraseña de supervisor al revertir un abono de cuentas por cobrar.",
+		category: "Seguridad",
+		defaultEnabled: true,
+		order: 11,
+		isActive: true,
+		module: "caja_chica"
+	},
+	{
+		id: 28,
+		code: "ENABLE_RESERVATIONS",
+		name: "Habilitar módulo de Reservas y Lista de Espera",
+		description: "Permite gestionar el libro de reservas de mesas, señas/anticipos vinculados y lista de espera en recepción.",
+		category: "Caja",
+		defaultEnabled: false,
+		order: 4,
+		isActive: true,
+		module: "caja_chica"
 	}
 ];
 

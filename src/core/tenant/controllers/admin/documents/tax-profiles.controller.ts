@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
 import * as taxProfilesService from '../../../services/admin/documents/tax-profiles.service';
-import { jsonError } from '@/utils/helpers';
+import { BusinessRuleError, jsonError } from '@/utils/helpers';
 
 // Sin validación de permisos por ahora (a definir más adelante).
 
@@ -37,6 +37,35 @@ export const resolveTaxProfileController = async (c: Context) => {
     return c.json({ success: true, data });
   } catch (e) {
     return jsonError(c, e, 'Error al resolver perfil fiscal');
+  }
+};
+
+// Edición manual (razón social, dirección, correo, teléfono); el documento no se cambia.
+export const updateTaxProfileController = async (c: Context) => {
+  try {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id) || id <= 0) return c.json({ success: false, message: 'ID inválido' }, 400);
+    const body = await c.req.json();
+    const str = (v: unknown, max: number) => {
+      if (v === undefined) return undefined;
+      if (v === null) return null;
+      if (typeof v !== 'string') throw new BusinessRuleError('Datos inválidos');
+      if (v.trim().length > max) throw new BusinessRuleError(`Máximo ${max} caracteres`);
+      return v;
+    };
+    const email = str(body.email, 150);
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      return c.json({ success: false, message: 'Correo inválido' }, 400);
+    }
+    const data = await taxProfilesService.updateTaxProfile(id, {
+      legalName: str(body.legalName, 200),
+      taxAddress: str(body.taxAddress, 500),
+      email,
+      phone: str(body.phone, 30),
+    });
+    return c.json({ success: true, data, message: 'Cliente actualizado' });
+  } catch (e) {
+    return jsonError(c, e, 'Error al actualizar el perfil fiscal');
   }
 };
 

@@ -8,3 +8,7 @@ export * from './schema/reasons';
 export * from './schema/activations';
 export * from './schema/payments';
 export * from './schema/mail';
+export * from './schema/advances';
+export * from './schema/receivables';
+export * from './schema/reservations';
+export * from './schema/delivery';

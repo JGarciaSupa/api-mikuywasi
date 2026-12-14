@@ -33,6 +33,7 @@ import { resolveFacturadorConfig } from '../../../../../utils/resolve-facturador
 import { emitirComprobante, emitirNotaCredito, obtenerEmpresa, obtenerPdfBuffer, diagnosticarEmision, type CodigoMotivoNC } from '../../../../../utils/facturador-client';
 import { getActiveSessionForUser, getActiveSessionForUserInBranch, reverseOrderSaleMovement, reverseSplitSaleIncome } from './cash.service';
 import { authorizeVoid } from './void-authorizations.service';
+import { rememberTaxProfileFromDocument } from './tax-profiles.service';
 import { syncOrderPaymentStatus } from './order-splits.service';
 import { writeAuditLog } from '../warehouse/shared/audit.service';
 import type { AuditActor } from '../warehouse/types';
@@ -40,6 +41,7 @@ import { resolveForRegister } from '../config-local/activation.service';
 import {
   resolveSeriesForRegister,
   listAvailableDocumentTypesForRegister,
+  getBranchTaxRate,
   type DocumentType as SeriesDocumentType,
   documentTypeFromReceiptCode,
   isValidElectronicSeries,
@@ -48,6 +50,14 @@ import {
 import { createCourtesyDocument, revertOrderCourtesy, revertSplitCourtesy, issuedCourtesyDocumentIds } from './courtesy.service';
 import { type TaxConfig, type TaxSnapshotEntry, DEFAULT_BRANCH_TAXES, aggregateTaxBreakdown, isFixedTax, isServiceChargeTax, resolveLineTaxes, resolveTipoAfectacion } from '../../shared/taxes.service';
 import { buildSunatCargos, buildSunatDetalle, buildSunatTotales } from './sunat-payload';
+import { getOrderAppliedAdvances } from './advances.service';
+import {
+  createReceivable,
+  normalizeAndValidateInstallments,
+  validateCustomerCreditEligibility,
+  voidReceivableByBillingDocument,
+  type CreditInstallmentInput,
+} from './accounts-receivable.service';
 import { masterDb } from '../../../../../db';
 import { countries, identityDocumentTypes } from '../../../../../db/master/schema';
 import { orderCodeSql, orderCodeWithSplit } from '../../shared/order-code.service';
@@ -75,6 +85,13 @@ export interface CreateDocumentInput {
   paymentPendingNote?: string | null;
   // Cliente frecuente que debe la venta (se asocia al pedido: orders.customer_id)
   paymentPendingCustomerId?: number | null;
+  // Venta al Crédito / Cuenta Corriente (Bloque 1C): genera CxC + cuotas SUNAT (en Factura)
+  paymentTerms?: {
+    mode: 'credit';
+    customerId: number;
+    installments?: CreditInstallmentInput[];
+    notes?: string | null;
+  };
 }
 
 export interface ListDocumentsFilters {
@@ -1001,6 +1018,38 @@ export async function createDocument(input: CreateDocumentInput) {
   const documentTaxRate = resolveDocumentTaxRate(lineCalcs, taxRate);
   const emisor = await resolveEmisor(db, order.branchId);
 
+  // Venta al Crédito (Bloque 1C): validar elegibilidad y cuotas ANTES de consumir correlativo
+  const isCreditSale = input.paymentTerms?.mode === 'credit';
+  let normalizedCreditInstallments: { number: number; amount: number; dueDate: string }[] | null = null;
+  let creditSessionId: number | null = null;
+  let creditRegisterId: number | null = null;
+  let creditAmount = 0;
+
+  if (isCreditSale) {
+    const customerId = Number(input.paymentTerms?.customerId);
+    if (!Number.isInteger(customerId) || customerId <= 0) {
+      throw new Error('Selecciona un cliente con línea de crédito para emitir una venta al crédito');
+    }
+    const activeSession = await getActiveSessionForUserInBranch(input.userId, order.branchId);
+    creditSessionId = activeSession?.id ?? null;
+    creditRegisterId = activeSession?.registerId ?? null;
+
+    // Si hay anticipos aplicados al pedido, el monto al crédito es el saldo neto por pagar
+    const appliedAdvances = await getOrderAppliedAdvances(input.orderId, input.splitId ?? null).catch(() => []);
+    const appliedTotal = roundMoney(appliedAdvances.reduce((acc, a) => acc + toNum(a.amount), 0));
+    creditAmount = Math.max(0, roundMoney(summary.total - appliedTotal));
+    if (creditAmount <= 0) {
+      throw new Error('El pedido ya está cubierto al 100% por anticipos; no requiere venta al crédito');
+    }
+
+    const creditSummary = await validateCustomerCreditEligibility(customerId, creditAmount, creditRegisterId);
+    normalizedCreditInstallments = normalizeAndValidateInstallments(
+      creditAmount,
+      creditSummary.creditDays,
+      input.paymentTerms?.installments,
+    );
+  }
+
   // Transacción: reservar correlativo + insertar documento + líneas
   const { docId, isActiveFacturacion } = await db.transaction(async (tx) => {
     const [series] = await tx
@@ -1054,6 +1103,8 @@ export async function createDocument(input: CreateDocumentInput) {
         taxRate: String(documentTaxRate),
         taxAmount: String(summary.totalTaxAmount),
         total: String(summary.total),
+        paymentCondition: isCreditSale ? 'credit' : 'cash',
+        creditInstallments: normalizedCreditInstallments,
         status: 'issued',
         notes: input.notes ?? null,
         paymentPending,
@@ -1089,6 +1140,11 @@ export async function createDocument(input: CreateDocumentInput) {
         ...(pendingCustomerData?.phone && !order.customerPhone ? { customerPhone: pendingCustomerData.phone } : {}),
         updatedAt: new Date(),
       }).where(eq(orders.id, order.id));
+    } else if (isCreditSale && input.paymentTerms?.customerId && input.paymentTerms.customerId !== order.customerId) {
+      await tx.update(orders).set({
+        customerId: input.paymentTerms.customerId,
+        updatedAt: new Date(),
+      }).where(eq(orders.id, order.id));
     }
 
     // Productos en cortesía del pedido: van en su documento interno de cortesía (una vez)
@@ -1098,6 +1154,9 @@ export async function createDocument(input: CreateDocumentInput) {
 
     return { docId: doc.id, isActiveFacturacion: series.isActiveFacturacion };
   });
+
+  // Directorio de clientes facturados: se guarda aunque los datos se hayan escrito a mano
+  await rememberTaxProfileFromDocument({ buyerDocType, buyerDocNumber, buyerName, buyerAddress: input.buyerAddress, buyerEmail: input.buyerEmail });
 
   // Emisión electrónica SUNAT (fuera de la transacción — el correlativo ya está consumido)
   if (isActiveFacturacion && (input.documentType === 'factura' || input.documentType === 'boleta')) {
@@ -1122,7 +1181,182 @@ export async function createDocument(input: CreateDocumentInput) {
     .from(billingDocumentLines)
     .where(eq(billingDocumentLines.documentId, docId));
 
-  return { document: finalDoc, lines: finalLines };
+  // Crear la Cuenta por Cobrar + cuotas vinculada al comprobante recién emitido
+  let receivable: Awaited<ReturnType<typeof createReceivable>> | null = null;
+  if (isCreditSale && finalDoc && normalizedCreditInstallments && input.paymentTerms?.customerId) {
+    receivable = await createReceivable(
+      {
+        branchId: order.branchId,
+        customerId: input.paymentTerms.customerId,
+        customerDocNumber: finalDoc.buyerDocNumber,
+        orderId: input.orderId,
+        billingDocumentId: finalDoc.id,
+        documentNumber: finalDoc.documentNumber,
+        cashSessionId: creditSessionId,
+        registerId: creditRegisterId,
+        totalAmount: creditAmount,
+        currency: finalDoc.currency,
+        installments: normalizedCreditInstallments.map((c) => ({ amount: c.amount, dueDate: c.dueDate })),
+        notes: input.paymentTerms.notes ?? input.notes ?? null,
+        skipEligibilityCheck: true,
+      },
+      input.userId ? { userId: input.userId, userName: input.createdBy ?? undefined } : undefined,
+    );
+  }
+
+  return { document: finalDoc, lines: finalLines, receivable };
+}
+
+// Emisión de comprobante fiscal/local por Anticipo (sin pedido asociado aún: order_id = null).
+// Reutiliza la misma serie (B001/F001/NV) de la caja, tasa de impuesto de la sucursal y motor SUNAT
+// si `series.isActiveFacturacion` está activo (Perú); en otros países genera el documento local.
+export async function createAdvanceBillingDocument(input: {
+  branchId: number;
+  registerId: number;
+  documentType: 'factura' | 'boleta' | 'nota_de_venta';
+  advanceCode: string;
+  amount: number;
+  currency?: string;
+  buyerDocType?: string | null;
+  buyerDocNumber?: string | null;
+  buyerName?: string | null;
+  buyerAddress?: string | null;
+  buyerEmail?: string | null;
+  notes?: string | null;
+  createdBy?: string | null;
+}) {
+  const db = getTenantDb();
+  if (!Number.isFinite(input.amount) || input.amount <= 0) {
+    throw new Error('El monto del comprobante de anticipo debe ser mayor a 0');
+  }
+
+  const buyerDocType = input.buyerDocType?.trim() || (input.documentType === 'factura' ? 'RUC' : null);
+  const buyerDocNumber = input.buyerDocNumber?.trim() || null;
+  const buyerName = input.buyerName?.trim() || 'CLIENTE FINAL';
+
+  if (input.documentType === 'factura' && !buyerDocNumber) {
+    throw new Error('Para emitir Factura de anticipo es obligatorio el documento fiscal (RUC / NIT / RFC) del cliente');
+  }
+
+  const series = await resolveSeriesForRegister(input.registerId, input.documentType, input.branchId);
+  if (!series) {
+    throw new Error(`La caja no tiene serie configurada para emitir ${input.documentType}`);
+  }
+
+  const [seriesRow] = await db
+    .select({ isActiveFacturacion: cashRegisterDocumentSeries.isActiveFacturacion })
+    .from(cashRegisterDocumentSeries)
+    .where(eq(cashRegisterDocumentSeries.id, series.id));
+  const seriesActiveFacturacion = seriesRow?.isActiveFacturacion ?? false;
+
+  const currency = (input.currency || 'PEN').toUpperCase().slice(0, 3);
+  if (seriesActiveFacturacion && input.documentType === 'boleta' && currency === 'PEN' && input.amount > 700 && !buyerDocNumber) {
+    throw new Error('Disposición SUNAT: para Boleta de anticipo mayor a S/ 700 es obligatorio el documento de identidad del cliente');
+  }
+
+  const taxRate = await getBranchTaxRate(input.branchId);
+  const emisor = await resolveEmisor(db, input.branchId);
+  const [branchRow] = await db.select({ sunatAnexo: branches.sunatAnexo }).from(branches).where(eq(branches.id, input.branchId));
+
+  const totalNum = Number(input.amount.toFixed(2));
+  const subtotalNum = taxRate > 0 ? Number((totalNum / (1 + taxRate / 100)).toFixed(2)) : totalNum;
+  const taxNum = Number((totalNum - subtotalNum).toFixed(2));
+  const tipoAfectacion: '10' | '20' = taxRate > 0 ? '10' : '20';
+
+  const lineCalc: LineCalc = {
+    orderItemId: null,
+    productId: null,
+    productName: `ANTICIPO DE CONSUMO (${input.advanceCode})`,
+    quantity: 1,
+    unitPrice: totalNum,
+    alternativesDesc: null,
+    alternativesExtra: 0,
+    packagingFee: 0,
+    priceInclTax: true,
+    taxRate,
+    subtotal: subtotalNum,
+    taxAmount: taxNum,
+    lineTotal: totalNum,
+    notes: input.notes?.trim().slice(0, 200) || null,
+    tipoAfectacion,
+    igvAmount: taxNum,
+  };
+
+  const { docId, isActiveFacturacion } = await db.transaction(async (tx) => {
+    const [updatedSeries] = await tx
+      .update(cashRegisterDocumentSeries)
+      .set({ lastSequential: sql`${cashRegisterDocumentSeries.lastSequential} + 1`, updatedAt: new Date() })
+      .where(eq(cashRegisterDocumentSeries.id, series.id))
+      .returning({ lastSequential: cashRegisterDocumentSeries.lastSequential });
+
+    const sequential = updatedSeries.lastSequential;
+    const documentNumber = `${series.series}-${String(sequential).padStart(8, '0')}`;
+
+    const [doc] = await tx
+      .insert(billingDocuments)
+      .values({
+        branchId: input.branchId,
+        orderId: null,
+        splitId: null,
+        isAdvanceDocument: true,
+        seriesId: series.id,
+        documentType: input.documentType,
+        series: series.series,
+        sequential,
+        documentNumber,
+        buyerDocType,
+        buyerDocNumber,
+        buyerName: buyerName.slice(0, 200),
+        buyerAddress: input.buyerAddress?.trim() || null,
+        buyerEmail: input.buyerEmail?.trim() || null,
+        subtotal: subtotalNum.toFixed(2),
+        taxRate: taxRate.toFixed(2),
+        taxAmount: taxNum.toFixed(2),
+        total: totalNum.toFixed(2),
+        currency,
+        sunatAnexo: branchRow?.sunatAnexo ?? null,
+        emisorRuc: emisor.ruc,
+        emisorName: emisor.name,
+        emisorAddress: emisor.address,
+        status: 'issued',
+        notes: input.notes?.trim() || `Anticipo ${input.advanceCode}`,
+        createdBy: input.createdBy ?? 'sistema',
+      })
+      .returning();
+
+    await tx.insert(billingDocumentLines).values({
+      documentId: doc.id,
+      orderItemId: null,
+      productId: null,
+      productName: lineCalc.productName,
+      quantity: 1,
+      unitPrice: totalNum.toFixed(2),
+      subtotal: subtotalNum.toFixed(2),
+      taxAmount: taxNum.toFixed(2),
+      lineTotal: totalNum.toFixed(2),
+      notes: lineCalc.notes,
+    });
+
+    return { docId: doc.id, isActiveFacturacion: seriesActiveFacturacion };
+  });
+
+  await rememberTaxProfileFromDocument({
+    buyerDocType,
+    buyerDocNumber,
+    buyerName,
+    buyerAddress: input.buyerAddress ?? undefined,
+    buyerEmail: input.buyerEmail ?? undefined,
+  });
+
+  if (isActiveFacturacion && (input.documentType === 'factura' || input.documentType === 'boleta')) {
+    const [savedDoc] = await db.select().from(billingDocuments).where(eq(billingDocuments.id, docId));
+    if (savedDoc) {
+      await emitirYActualizarDoc(db, savedDoc, [lineCalc], taxRate);
+    }
+  }
+
+  const [finalDoc] = await db.select().from(billingDocuments).where(eq(billingDocuments.id, docId));
+  return finalDoc;
 }
 
 // ── SUNAT emission helper ──────────────────────────────────────────────────────
@@ -1149,6 +1383,95 @@ async function emitirYActualizarDoc(
     // recargo al consumo (cargo 46). El ICBPER se declara por línea y en el total.
     const cargos = buildSunatCargos(lineCalcs);
 
+    // Si el pedido/split tiene anticipos aplicados que ya emitieron comprobante SUNAT,
+    // se declaran como Prepayment (catálogo 12: 02=Factura, 03=Boleta) + deducción código 04.
+    // Si no hay anticipos SUNAT, el payload queda 100% idéntico al actual.
+    const appliedAdvances = doc.orderId && !doc.isAdvanceDocument
+      ? await getOrderAppliedAdvances(doc.orderId, doc.splitId).catch(() => [])
+      : [];
+    const sunatAdvances = appliedAdvances.filter((a) => !!a.advanceDocumentNumber);
+    // Regla SUNAT (Catálogo 12 / CDR 2517-3235): un anticipo fiscal solo puede deducirse en un
+    // comprobante final del MISMO tipo (Factura→Factura, Boleta→Boleta) y al MISMO RUC/DNI.
+    for (const adv of sunatAdvances) {
+      if (adv.advanceDocumentType && adv.advanceDocumentType !== doc.documentType) {
+        throw new Error(
+          `Normativa SUNAT: el anticipo ${adv.code} (${adv.advanceDocumentNumber}) fue emitido como ${adv.advanceDocumentType}, por lo que el comprobante final también debe ser ${adv.advanceDocumentType}.`,
+        );
+      }
+      if (adv.advanceBuyerDocNumber && doc.buyerDocNumber && adv.advanceBuyerDocNumber.trim() !== doc.buyerDocNumber.trim()) {
+        throw new Error(
+          `Normativa SUNAT: el anticipo fiscal ${adv.code} (${adv.advanceDocumentNumber}) pertenece al documento ${adv.advanceBuyerDocNumber} y no puede aplicarse al cliente ${doc.buyerDocNumber}.`,
+        );
+      }
+    }
+    const totalAnticipos = Number(sunatAdvances.reduce((acc, a) => acc + toNum(a.amount), 0).toFixed(2));
+    const baseTotales = buildSunatTotales(lineCalcs, doc);
+
+    // Fórmulas SUNAT UBL 2.1 (Greenter v5) para deducción de anticipo (código 04 + Prepayment):
+    // - gravadas / igv / total_impuestos se reducen en la base e IGV ya tributados en el anticipo
+    // - factor = baseAnticipo / baseGravada (5 decimales)
+    // - total (PayableAmount) = subtotal - totalAnticipos (puede ser 0.00 si cubre el 100%)
+    // - leyenda = monto en letras del PayableAmount
+    let finalTotales: typeof baseTotales & { total_anticipos?: number } = baseTotales;
+    let anticiposPayload: {
+      anticipos?: Array<{ tipo_doc_rel: string; nro_doc_rel: string; total: number }>;
+      descuentos?: Array<{ motivo: string; monto_base: number; factor: number; monto: number }>;
+    } = {};
+    let payableTotal = toNum(doc.total);
+
+    if (sunatAdvances.length > 0 && totalAnticipos > 0) {
+      const baseAnticipo = taxRate > 0 ? Number((totalAnticipos / (1 + taxRate / 100)).toFixed(2)) : totalAnticipos;
+      const igvAnticipo = Number((totalAnticipos - baseAnticipo).toFixed(2));
+      const baseGravada = baseTotales.gravadas || baseTotales.valor_venta || 0;
+      const factor = baseGravada > 0 ? Number(Math.min(1, baseAnticipo / baseGravada).toFixed(5)) : 1;
+      payableTotal = Math.max(0, Number((baseTotales.total - totalAnticipos).toFixed(2)));
+
+      finalTotales = {
+        ...baseTotales,
+        gravadas: Math.max(0, Number((baseTotales.gravadas - baseAnticipo).toFixed(2))),
+        igv: Math.max(0, Number((baseTotales.igv - igvAnticipo).toFixed(2))),
+        total_impuestos: Math.max(0, Number((baseTotales.total_impuestos - igvAnticipo).toFixed(2))),
+        total_anticipos: totalAnticipos,
+        total: payableTotal,
+      };
+      anticiposPayload = {
+        anticipos: sunatAdvances.map((a) => ({
+          tipo_doc_rel: a.advanceDocumentType === 'factura' ? '02' : '03',
+          nro_doc_rel: a.advanceDocumentNumber!,
+          total: Number(toNum(a.amount).toFixed(2)),
+        })),
+        descuentos: [
+          {
+            motivo: '04',
+            monto_base: baseGravada,
+            factor,
+            monto: baseAnticipo,
+          },
+        ],
+      };
+    }
+
+    // Factura al Crédito SUNAT (solo tipo_doc '01'): FormaPagoCredito + Cuota001..N.
+    // En Boletas ('03') o ventas al contado no se envían cuotas (payload idéntico a producción).
+    const creditPayload: {
+      monto_credito?: number;
+      cuotas?: Array<{ monto: number; fecha_pago: string }>;
+    } = {};
+    if (
+      doc.documentType === 'factura' &&
+      doc.paymentCondition === 'credit' &&
+      Array.isArray(doc.creditInstallments) &&
+      doc.creditInstallments.length > 0 &&
+      payableTotal > 0
+    ) {
+      const cuotas = doc.creditInstallments.map((c) => ({
+        monto: Number(toNum(c.amount).toFixed(2)),
+        fecha_pago: c.dueDate,
+      }));
+      creditPayload.cuotas = cuotas;
+      creditPayload.monto_credito = Number(cuotas.reduce((acc, c) => acc + c.monto, 0).toFixed(2));
+    }
+
     const payload = {
       emisor: { ruc, ...(anexo ? { cod_local: anexo } : {}) },
       cliente: {
@@ -1167,9 +1490,11 @@ async function emitirYActualizarDoc(
       // Las operaciones se separan por afectación: un producto con el impuesto
       // desactivado es exonerado, y declararlo dentro de `gravadas` es una
       // observación de SUNAT (el IGV informado no cuadra con la base gravada).
-      totales: buildSunatTotales(lineCalcs, doc),
+      totales: finalTotales,
       ...(cargos.length ? { cargos } : {}),
-      leyenda: montoEnLetras(toNum(doc.total), doc.currency === 'USD' ? 'DÓLARES AMERICANOS' : 'SOLES'),
+      ...anticiposPayload,
+      ...creditPayload,
+      leyenda: montoEnLetras(payableTotal, doc.currency === 'USD' ? 'DÓLARES AMERICANOS' : 'SOLES'),
       detalles: lineCalcs.map((l, i) => buildSunatDetalle(l, String(l.productId ?? i + 1), taxRate)),
     };
 
@@ -1711,6 +2036,7 @@ export async function correctAndRetryDocument(id: number, buyer: BuyerCorrection
     .where(eq(billingDocuments.id, id));
 
   const [corrected] = await db.select().from(billingDocuments).where(eq(billingDocuments.id, id));
+  await rememberTaxProfileFromDocument(corrected);
   const lines = await db.select().from(billingDocumentLines).where(eq(billingDocumentLines.documentId, id));
 
   const taxRate = toNum(corrected.taxRate);
@@ -1914,7 +2240,11 @@ export async function getDocumentReceipt(id: number, userId?: number) {
   // logoUrl llegaba como clave cruda de R2 (y en WebP): el PDF nunca mostraba el logo
   const emisor = { ...emisorSnapshot, logoUrl: await getDocumentLogoDataUrl(emisorSnapshot.logoUrl) };
   const issueDate = doc.issuedAt ? new Date(doc.issuedAt) : new Date();
-  const dueDate = new Date(issueDate);
+  const lastCreditDue =
+    doc.paymentCondition === 'credit' && Array.isArray(doc.creditInstallments) && doc.creditInstallments.length > 0
+      ? doc.creditInstallments[doc.creditInstallments.length - 1].dueDate
+      : null;
+  const dueDate = lastCreditDue ? new Date(`${lastCreditDue}T12:00:00-05:00`) : new Date(issueDate);
   const currencyLabel = doc.currency === 'USD' ? 'Dólares' : 'Soles';
   const serviceAmount = Math.max(roundMoney(toNum(doc.total) - toNum(doc.subtotal) - toNum(doc.taxAmount)), 0);
   const buyerDocLabel =
@@ -1936,15 +2266,17 @@ export async function getDocumentReceipt(id: number, userId?: number) {
     paymentMethod: string | null;
     retentionPercentage: string;
     retentionAmount: string;
+    tipAmount: string;
     chargedTotal: string;
   } | null = null;
 
-  if (doc.splitId != null) {
+  if (doc.splitId != null && doc.orderId) {
     const [split] = await db
       .select({
         paymentMethod: orderSplits.paymentMethod,
         retentionPercentage: orderSplits.retentionPercentage,
         retentionAmount: orderSplits.retentionAmount,
+        tipAmount: orderSplits.tipAmount,
         total: orderSplits.total,
       })
       .from(orderSplits)
@@ -1957,21 +2289,27 @@ export async function getDocumentReceipt(id: number, userId?: number) {
         .where(eq(orderPayments.splitId, doc.splitId))
         .orderBy(orderPayments.id);
 
+      const splitTipTotal = mixed.length > 0
+        ? mixed.reduce((acc, p) => acc + toNum(p.tipAmount), 0)
+        : toNum(split.tipAmount);
+
       paymentSummary = {
         paymentMethod: mixed.length > 0
           ? mixed.map((p) => `${p.paymentMethod} S/ ${toNum(p.amount).toFixed(2)}${p.reference ? ` (REF ${p.reference})` : ''}`).join(' + ')
           : (split.paymentMethod ?? null),
         retentionPercentage: split.retentionPercentage ?? '0.00',
         retentionAmount: split.retentionAmount ?? '0.00',
+        tipAmount: splitTipTotal.toFixed(2),
         chargedTotal: split.total ?? doc.total,
       };
     }
-  } else {
+  } else if (doc.orderId) {
     const [order] = await db
       .select({
         paymentMethod: orders.paymentMethod,
         retentionPercentage: orders.retentionPercentage,
         retentionAmount: orders.retentionAmount,
+        tipAmount: orders.tipAmount,
         total: orders.total,
       })
       .from(orders)
@@ -1982,14 +2320,20 @@ export async function getDocumentReceipt(id: number, userId?: number) {
       const mixed = await db
         .select({ paymentMethod: orderPayments.paymentMethod, amount: orderPayments.amount, tipAmount: orderPayments.tipAmount, reference: orderPayments.reference })
         .from(orderPayments)
-        .where(eq(orderPayments.orderId, doc.orderId))
+        .where(and(eq(orderPayments.orderId, doc.orderId), isNull(orderPayments.splitId)))
         .orderBy(orderPayments.id);
+
+      const orderTipTotal = mixed.length > 0
+        ? mixed.reduce((acc, p) => acc + toNum(p.tipAmount), 0)
+        : toNum(order.tipAmount);
+
       paymentSummary = {
         paymentMethod: mixed.length > 0
           ? mixed.map((p) => `${p.paymentMethod} S/ ${toNum(p.amount).toFixed(2)}${p.reference ? ` (REF ${p.reference})` : ''}`).join(' + ')
           : (order.paymentMethod ?? null),
         retentionPercentage: order.retentionPercentage ?? '0.00',
         retentionAmount: order.retentionAmount ?? '0.00',
+        tipAmount: orderTipTotal.toFixed(2),
         chargedTotal: order.total ?? doc.total,
       };
     }
@@ -2009,15 +2353,17 @@ export async function getDocumentReceipt(id: number, userId?: number) {
   }
 
   // Descuento del pedido o de la cuenta dividida (by_item) y tracking code (informativo)
-  const [orderDiscount] = await db
-    .select({
-      discountAmount: orders.discountAmount,
-      discountMotivo: orders.discountMotivo,
-      discountScope: orders.discountScope,
-      trackingCode: orders.trackingCode,
-    })
-    .from(orders)
-    .where(eq(orders.id, doc.orderId));
+  const [orderDiscount] = doc.orderId
+    ? await db
+        .select({
+          discountAmount: orders.discountAmount,
+          discountMotivo: orders.discountMotivo,
+          discountScope: orders.discountScope,
+          trackingCode: orders.trackingCode,
+        })
+        .from(orders)
+        .where(eq(orders.id, doc.orderId))
+    : [];
 
   let resolvedDiscountAmount = orderDiscount?.discountAmount ?? '0.00';
   let resolvedDiscountMotivo = orderDiscount?.discountMotivo ?? null;
@@ -2026,7 +2372,7 @@ export async function getDocumentReceipt(id: number, userId?: number) {
   // Cuenta dividida: el comprobante muestra el pedido con el sufijo de su cuenta (#20260090-1)
   // y si es división por productos, muestra únicamente el descuento propio de esa cuenta.
   let receiptOrderCode = orderDiscount?.trackingCode ?? null;
-  if (doc.splitId != null) {
+  if (doc.splitId != null && doc.orderId) {
     const [splitRow] = await db
       .select({
         splitType: orderSplits.splitType,
@@ -2060,7 +2406,7 @@ export async function getDocumentReceipt(id: number, userId?: number) {
 
   // Productos en cortesía del pedido: solo en la NOTA DE VENTA del pedido completo (documento interno,
   // no va a SUNAT). En boleta/factura no se imprimen: la representación impresa debe coincidir con el XML.
-  const courtesyLines = doc.documentType === 'nota_de_venta' && doc.splitId == null
+  const courtesyLines = doc.orderId && doc.documentType === 'nota_de_venta' && doc.splitId == null
     ? (await db
         .select({
           quantity: orderItems.quantity,
@@ -2161,7 +2507,7 @@ export async function voidDocument(
   // Anular también el pedido: solo si este es su único comprobante vigente (las notas de
   // crédito no cuentan). Con cuentas divididas, los otros comprobantes quedarían sin pedido.
   // Se valida antes de emitir la NC o tocar la caja.
-  if (cancelOrder) {
+  if (cancelOrder && doc.orderId) {
     const [otherDoc] = await db
       .select({ documentNumber: billingDocuments.documentNumber })
       .from(billingDocuments)
@@ -2178,7 +2524,7 @@ export async function voidDocument(
     }
   }
 
-  if (doc.documentType === 'cortesia') {
+  if (doc.documentType === 'cortesia' && doc.orderId) {
     const [saleDoc] = await db
       .select({ documentNumber: billingDocuments.documentNumber })
       .from(billingDocuments)
@@ -2232,6 +2578,11 @@ export async function voidDocument(
     voidedByName = u?.name ?? null;
   }
 
+  // Si el comprobante originó una Cuenta por Cobrar, validamos/anulamos la CxC antes de anular el documento
+  if (doc.paymentCondition === 'credit') {
+    await voidReceivableByBillingDocument(id, reason.trim());
+  }
+
   // Anular localmente después de emitir la NC, porque createNotaCredito valida que
   // el documento original aún no esté marcado como voided.
   await db
@@ -2250,105 +2601,107 @@ export async function voidDocument(
 
   await releaseOrderItemLinks(db, id);
 
-  // Cortesías: el documento de cortesía que acompaña a este comprobante se anula con él.
-  // Si lo anulado es la cortesía de un pedido regalado completo, la cortesía se deshace.
-  if (doc.documentType === 'cortesia') {
-    // CT de una cuenta dividida: solo se restauran los productos de esa cuenta
-    if (doc.splitId != null) await revertSplitCourtesy(db, doc.orderId, doc.splitId);
-    else await revertOrderCourtesy(db, doc.orderId);
-  } else if (doc.documentType !== 'nota_de_credito') {
-    for (const ctId of await issuedCourtesyDocumentIds(db, doc.orderId, id, doc.splitId ?? null)) {
-      await db.update(billingDocuments).set({
-        status: 'voided', voidedAt: new Date(), voidedReason: reason.trim(), voidedBy: voidedByName, updatedAt: new Date(),
-      }).where(eq(billingDocuments.id, ctId));
-      await releaseOrderItemLinks(db, ctId);
-    }
-  }
-
-  // 2. Revertir el cobro en caja y eliminar order_payments
-  try {
-    if (doc.splitId != null) {
-      await reverseSplitSaleIncome(doc.splitId, actor);
-      await db.delete(orderPayments).where(eq(orderPayments.splitId, doc.splitId));
-      await db.update(orderSplits).set({
-        paymentStatus: 'unpaid',
-        paymentMethod: null,
-        paymentMethodId: null,
-        retentionPercentage: '0.00',
-        retentionAmount: '0.00',
-        tipAmount: '0.00',
-        updatedAt: new Date(),
-      }).where(eq(orderSplits.id, doc.splitId));
-      await syncOrderPaymentStatus(db, doc.orderId);
-    } else {
-      await reverseOrderSaleMovement(doc.orderId, actor);
-      await db.delete(orderPayments).where(eq(orderPayments.orderId, doc.orderId));
-    }
-  } catch (err) {
-    console.error('Error al revertir ingreso de caja al anular comprobante:', err);
-  }
-
-  // 3. Destino del pedido: Anular O Revivir
-  if (cancelOrder) {
-    const { updateOrderStatus } = await import('../documents/order.service');
-    await updateOrderStatus(doc.orderId, 'cancelled');
-    // Misma trazabilidad que la anulación de pedido del POS: motivo, quién y cuándo.
-    // También se limpia el estado de cobro (el ingreso de caja y order_payments ya fueron revertidos).
-    await db.update(orders).set({
-      ...(doc.splitId == null ? {
-        paymentStatus: 'unpaid' as const,
-        paymentMethod: null,
-        paymentMethodId: null,
-        collectedSessionId: null,
-        retentionPercentage: '0.00',
-        retentionAmount: '0.00',
-        tipAmount: '0.00',
-      } : {}),
-      motivo: reason.trim().slice(0, 200),
-      deletedDate: new Date(),
-      deletedById: actor?.userId ?? null,
-      authorizedById,
-      updatedAt: new Date(),
-    }).where(eq(orders.id, doc.orderId));
-  } else {
-    // REVIVIR EL PEDIDO: vuelve a pendiente de pago y estado activo
-    const [order] = await db.select().from(orders).where(eq(orders.id, doc.orderId));
-    if (order && doc.splitId == null) {
-      const revivedStatus = order.tableId ? ('confirmed' as const) : ('ready_for_pickup' as const);
-      await db.update(orders).set({
-        paymentStatus: 'unpaid',
-        status: revivedStatus,
-        paymentMethod: null,
-        paymentMethodId: null,
-        collectedSessionId: null,
-        retentionPercentage: '0.00',
-        retentionAmount: '0.00',
-        tipAmount: '0.00',
-        updatedAt: new Date(),
-      }).where(eq(orders.id, doc.orderId));
-
-      if (order.tableId) {
-        await db.update(tables).set({
-          statusCode: 'occupied',
-          statusUpdatedAt: new Date(),
-          updatedAt: new Date(),
-        }).where(eq(tables.id, order.tableId));
+  // Cortesías, reverso en caja y estado del pedido (solo aplica a comprobantes con pedido asociado)
+  if (doc.orderId) {
+    const orderId = doc.orderId;
+    if (doc.documentType === 'cortesia') {
+      // CT de una cuenta dividida: solo se restauran los productos de esa cuenta
+      if (doc.splitId != null) await revertSplitCourtesy(db, orderId, doc.splitId);
+      else await revertOrderCourtesy(db, orderId);
+    } else if (doc.documentType !== 'nota_de_credito') {
+      for (const ctId of await issuedCourtesyDocumentIds(db, orderId, id, doc.splitId ?? null)) {
+        await db.update(billingDocuments).set({
+          status: 'voided', voidedAt: new Date(), voidedReason: reason.trim(), voidedBy: voidedByName, updatedAt: new Date(),
+        }).where(eq(billingDocuments.id, ctId));
+        await releaseOrderItemLinks(db, ctId);
       }
-    } else if (order && doc.splitId != null && order.status === 'completed') {
-      // Cuenta dividida: la cuenta ya volvió a "sin pagar" y syncOrderPaymentStatus recalculó el
-      // pago del pedido (unpaid / review_pending). Si el pedido se había cerrado al cobrar todas
-      // las cuentas, se reactiva para poder cobrar de nuevo esa cuenta desde el POS.
-      await db.update(orders).set({
-        status: order.tableId ? 'confirmed' : 'ready_for_pickup',
-        updatedAt: new Date(),
-      }).where(eq(orders.id, doc.orderId));
+    }
 
-      if (order.tableId) {
-        await db.update(tables).set({
-          statusCode: 'occupied',
-          statusUpdatedAt: new Date(),
+    // 2. Revertir el cobro en caja y eliminar order_payments
+    try {
+      if (doc.splitId != null) {
+        await reverseSplitSaleIncome(doc.splitId, actor);
+        await db.delete(orderPayments).where(eq(orderPayments.splitId, doc.splitId));
+        await db.update(orderSplits).set({
+          paymentStatus: 'unpaid',
+          paymentMethod: null,
+          paymentMethodId: null,
+          retentionPercentage: '0.00',
+          retentionAmount: '0.00',
+          tipAmount: '0.00',
           updatedAt: new Date(),
-        }).where(eq(tables.id, order.tableId));
+        }).where(eq(orderSplits.id, doc.splitId));
+        await syncOrderPaymentStatus(db, orderId);
+      } else {
+        await reverseOrderSaleMovement(orderId, actor);
+        await db.delete(orderPayments).where(eq(orderPayments.orderId, orderId));
+      }
+    } catch (err) {
+      console.error('Error al revertir ingreso de caja al anular comprobante:', err);
+    }
+
+    // 3. Destino del pedido: Anular O Revivir
+    if (cancelOrder) {
+      const { updateOrderStatus } = await import('../documents/order.service');
+      await updateOrderStatus(orderId, 'cancelled');
+      // Misma trazabilidad que la anulación de pedido del POS: motivo, quién y cuándo.
+      // También se limpia el estado de cobro (el ingreso de caja y order_payments ya fueron revertidos).
+      await db.update(orders).set({
+        ...(doc.splitId == null ? {
+          paymentStatus: 'unpaid' as const,
+          paymentMethod: null,
+          paymentMethodId: null,
+          collectedSessionId: null,
+          retentionPercentage: '0.00',
+          retentionAmount: '0.00',
+          tipAmount: '0.00',
+        } : {}),
+        motivo: reason.trim().slice(0, 200),
+        deletedDate: new Date(),
+        deletedById: actor?.userId ?? null,
+        authorizedById,
+        updatedAt: new Date(),
+      }).where(eq(orders.id, orderId));
+    } else {
+      // REVIVIR EL PEDIDO: vuelve a pendiente de pago y estado activo
+      const [order] = await db.select().from(orders).where(eq(orders.id, orderId));
+      if (order && doc.splitId == null) {
+        const revivedStatus = order.tableId ? ('confirmed' as const) : ('ready_for_pickup' as const);
+        await db.update(orders).set({
+          paymentStatus: 'unpaid',
+          status: revivedStatus,
+          paymentMethod: null,
+          paymentMethodId: null,
+          collectedSessionId: null,
+          retentionPercentage: '0.00',
+          retentionAmount: '0.00',
+          tipAmount: '0.00',
+          updatedAt: new Date(),
+        }).where(eq(orders.id, orderId));
+
+        if (order.tableId) {
+          await db.update(tables).set({
+            statusCode: 'occupied',
+            statusUpdatedAt: new Date(),
+            updatedAt: new Date(),
+          }).where(eq(tables.id, order.tableId));
+        }
+      } else if (order && doc.splitId != null && order.status === 'completed') {
+        // Cuenta dividida: la cuenta ya volvió a "sin pagar" y syncOrderPaymentStatus recalculó el
+        // pago del pedido (unpaid / review_pending). Si el pedido se había cerrado al cobrar todas
+        // las cuentas, se reactiva para poder cobrar de nuevo esa cuenta desde el POS.
+        await db.update(orders).set({
+          status: order.tableId ? 'confirmed' : 'ready_for_pickup',
+          updatedAt: new Date(),
+        }).where(eq(orders.id, orderId));
+
+        if (order.tableId) {
+          await db.update(tables).set({
+            statusCode: 'occupied',
+            statusUpdatedAt: new Date(),
+            updatedAt: new Date(),
+          }).where(eq(tables.id, order.tableId));
+        }
       }
     }
   }
