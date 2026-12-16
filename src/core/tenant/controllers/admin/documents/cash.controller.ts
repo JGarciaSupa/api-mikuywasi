@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
 import * as cash from '../../../services/admin/documents/cash.service';
 import { getAuditActor, jsonError } from '@/utils/helpers';
-import { hasPermission, getCurrentUserId } from '@/utils/permissions';
+import { hasPermission, hasPermissionLive, getCurrentUserId } from '@/utils/permissions';
 import { PlanLimitError } from '../../../services/shared/plan-limits.service';
 import { parseGeo } from '@/utils/geo';
 import { TerminalRequiredError } from '../../../services/admin/documents/cash-terminals.service';
@@ -19,8 +19,8 @@ function stripAccountingFields<T extends Record<string, unknown>>(session: T) {
 export const listCashRegisters = async (c: Context) => {
   try {
     const branchId = c.req.query('branchId') ? parseInt(c.req.query('branchId')!) : undefined;
-    const canSeeAccounting = hasPermission(c, 'caja.ver_contabilidad');
-    const canSeeAllSessions = hasPermission(c, 'caja.ver_todos_turnos');
+    const canSeeAccounting = (await hasPermissionLive(c, 'caja.ver_contabilidad'));
+    const canSeeAllSessions = (await hasPermissionLive(c, 'caja.ver_todos_turnos'));
     const currentUserId = getCurrentUserId(c);
     const registers = await cash.listCashRegisters(branchId);
     const data = registers.map((reg) => {
@@ -95,8 +95,8 @@ export const closeCashRegister = async (c: Context) => {
 export const listCashSessions = async (c: Context) => {
   try {
     const registerId = c.req.query('registerId') ? parseInt(c.req.query('registerId')!) : undefined;
-    const canSeeAccounting = hasPermission(c, 'caja.ver_contabilidad');
-    const canSeeAllSessions = hasPermission(c, 'caja.ver_todos_turnos');
+    const canSeeAccounting = (await hasPermissionLive(c, 'caja.ver_contabilidad'));
+    const canSeeAllSessions = (await hasPermissionLive(c, 'caja.ver_todos_turnos'));
     const currentUserId = getCurrentUserId(c);
     const sessions = await cash.listCashSessions({
       registerId,
@@ -138,7 +138,7 @@ export const getMyOpenCashSessions = async (c: Context) => {
   try {
     const { userId } = c.get('jwtPayload') ?? {};
     const sessions = await cash.getOpenSessionsWithRegisterForUser(userId);
-    const canSeeAccounting = hasPermission(c, 'caja.ver_contabilidad');
+    const canSeeAccounting = (await hasPermissionLive(c, 'caja.ver_contabilidad'));
     const data = canSeeAccounting ? sessions : sessions.map((s) => stripAccountingFields(s));
     return c.json({ success: true, data });
   } catch (e) {
@@ -151,12 +151,12 @@ export const getCashSessionById = async (c: Context) => {
     const id = parseInt(c.req.param('id') || '0');
     const session = await cash.getCashSessionById(id);
     if (!session) return c.json({ success: false, message: 'Sesión no encontrada' }, 404);
-    const canSeeAllSessions = hasPermission(c, 'caja.ver_todos_turnos');
+    const canSeeAllSessions = (await hasPermissionLive(c, 'caja.ver_todos_turnos'));
     const currentUserId = getCurrentUserId(c);
     if (!canSeeAllSessions && session.userId !== currentUserId && !(await cash.isSessionParticipant(id, currentUserId))) {
       return c.json({ success: false, message: 'No tienes acceso a esta sesión' }, 403);
     }
-    const canSeeAccounting = hasPermission(c, 'caja.ver_contabilidad');
+    const canSeeAccounting = (await hasPermissionLive(c, 'caja.ver_contabilidad'));
     const data = canSeeAccounting ? session : stripAccountingFields(session);
     return c.json({ success: true, data });
   } catch (e) {
@@ -240,7 +240,7 @@ export const getCloseCountSummary = async (c: Context) => {
     const session = await cash.getCashSessionById(id);
     if (!session) return c.json({ success: false, message: 'Sesión no encontrada' }, 404);
     const currentUserId = getCurrentUserId(c);
-    if (!hasPermission(c, 'caja.ver_todos_turnos') && session.userId !== currentUserId && !(await cash.isSessionParticipant(id, currentUserId))) {
+    if (!(await hasPermissionLive(c, 'caja.ver_todos_turnos')) && session.userId !== currentUserId && !(await cash.isSessionParticipant(id, currentUserId))) {
       return c.json({ success: false, message: 'No tienes acceso a esta sesión' }, 403);
     }
     const data = await cash.getCloseCountSummary(id);
@@ -386,7 +386,7 @@ export const emailCloseReport = async (c: Context) => {
     const session = await cash.getCashSessionById(id);
     if (!session) return c.json({ success: false, message: 'Sesión no encontrada' }, 404);
     const currentUserId = getCurrentUserId(c);
-    if (!hasPermission(c, 'caja.ver_todos_turnos') && session.userId !== currentUserId && !(await cash.isSessionParticipant(id, currentUserId))) {
+    if (!(await hasPermissionLive(c, 'caja.ver_todos_turnos')) && session.userId !== currentUserId && !(await cash.isSessionParticipant(id, currentUserId))) {
       return c.json({ success: false, message: 'No tienes acceso a esta sesión' }, 403);
     }
     const body = await c.req.parseBody({ all: true });

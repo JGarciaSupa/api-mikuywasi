@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
 import { jsonError } from '@/utils/helpers';
-import { hasPermission, getCurrentUserId } from '@/utils/permissions';
+import { hasPermissionLive, getCurrentUserId } from '@/utils/permissions';
 import { isSessionParticipant } from '../../../services/admin/documents/cash.service';
 import { getCashSessionLiquidation, getCashierLiquidation } from '../../../services/admin/documents/cash-liquidation.service';
 
@@ -11,7 +11,7 @@ import { getCashSessionLiquidation, getCashierLiquidation } from '../../../servi
  */
 export const getCashSessionLiquidationController = async (c: Context) => {
   try {
-    if (!hasPermission(c, 'caja.ver_contabilidad')) {
+    if (!(await hasPermissionLive(c, 'caja.ver_contabilidad'))) {
       return c.json({ success: false, message: 'No tienes permiso para ver la liquidación de caja' }, 403);
     }
     const id = parseInt(c.req.param('id') || '0');
@@ -21,7 +21,7 @@ export const getCashSessionLiquidationController = async (c: Context) => {
     const data = await getCashSessionLiquidation(id, user);
     if (!data) return c.json({ success: false, message: 'Sesión no encontrada' }, 404);
 
-    const canSeeAllSessions = hasPermission(c, 'caja.ver_todos_turnos');
+    const canSeeAllSessions = (await hasPermissionLive(c, 'caja.ver_todos_turnos'));
     const currentUserId = getCurrentUserId(c);
     if (!canSeeAllSessions && !(await isSessionParticipant(id, currentUserId))) {
       return c.json({ success: false, message: 'No tienes acceso a esta sesión' }, 403);
@@ -40,7 +40,7 @@ export const getCashSessionLiquidationController = async (c: Context) => {
  */
 export const getCashierLiquidationController = async (c: Context) => {
   try {
-    if (!hasPermission(c, 'caja.ver_contabilidad')) {
+    if (!(await hasPermissionLive(c, 'caja.ver_contabilidad'))) {
       return c.json({ success: false, message: 'No tienes permiso para ver la liquidación de caja' }, 403);
     }
     const userId = parseInt(c.req.query('userId') || '', 10);
@@ -56,7 +56,7 @@ export const getCashierLiquidationController = async (c: Context) => {
     if (to.getTime() - from.getTime() > 31 * 24 * 60 * 60 * 1000) {
       return c.json({ success: false, message: 'El rango no puede superar 31 días' }, 400);
     }
-    if (userId !== getCurrentUserId(c) && !hasPermission(c, 'caja.ver_todos_turnos')) {
+    if (userId !== getCurrentUserId(c) && !(await hasPermissionLive(c, 'caja.ver_todos_turnos'))) {
       return c.json({ success: false, message: 'Solo puedes ver tu propia liquidación' }, 403);
     }
 
