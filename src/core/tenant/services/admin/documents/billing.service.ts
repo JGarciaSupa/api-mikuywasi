@@ -2123,9 +2123,19 @@ export async function getDocumentPdf(id: number): Promise<Buffer> {
 
 // ── Receipt (datos enriquecidos para generar PDF/ticket) ──────────────────────
 
-// Extras y alternativas de cada ítem en texto: "Presentación: Cono · Salsa: Fudge, Chocolate".
-async function loadOrderItemExtrasDesc(itemIds: number[]): Promise<Map<number, string>> {
-  const result = new Map<number, string>();
+// Extras y alternativas de cada ítem para el comprobante (ordenados igual que en la precuenta).
+interface ReceiptLineExtra {
+  label: string;
+  totalPrice: number;
+}
+
+interface OrderItemExtrasLoaded {
+  extras: ReceiptLineExtra[];
+  alternativesDesc: string | null;
+}
+
+async function loadOrderItemExtras(itemIds: number[]): Promise<Map<number, OrderItemExtrasLoaded>> {
+  const result = new Map<number, OrderItemExtrasLoaded>();
   if (!itemIds.length) return result;
   const db = getTenantDb();
   const [extrasRows, altRows] = await Promise.all([
@@ -2135,6 +2145,7 @@ async function loadOrderItemExtrasDesc(itemIds: number[]): Promise<Map<number, s
       groupName: productExtraGroups.name,
       qty: orderItemExtras.qty,
       freeQty: orderItemExtras.freeQty,
+      totalPrice: orderItemExtras.totalPrice,
     })
       .from(orderItemExtras)
       .leftJoin(productExtras, eq(orderItemExtras.extraId, productExtras.id))
@@ -2146,27 +2157,45 @@ async function loadOrderItemExtrasDesc(itemIds: number[]): Promise<Map<number, s
       .where(inArray(orderItems.id, itemIds)),
   ]);
 
+  const extrasByItem = new Map<number, ReceiptLineExtra[]>();
   const groupsByItem = new Map<number, Map<string, string[]>>();
   for (const row of extrasRows) {
     if (!row.extraName) continue;
+    // Mismo formato que la precuenta: "Vainilla x2 (1 gratis)"
+    const label = `${row.extraName}${row.qty > 1 ? ` x${row.qty}` : ''}${row.freeQty > 0 ? ` (${row.freeQty} gratis)` : ''}`;
+    const list = extrasByItem.get(row.orderItemId) ?? [];
+    list.push({ label, totalPrice: Number(row.totalPrice ?? 0) });
+    extrasByItem.set(row.orderItemId, list);
+
     const groups = groupsByItem.get(row.orderItemId) ?? new Map<string, string[]>();
     const key = row.groupName?.trim() ?? '';
     const names = groups.get(key) ?? [];
-    // Solo texto: "(7 gratis)" no cambia importes ni lo que va a SUNAT
-    names.push(`${row.qty > 1 ? row.qty + 'x ' : ''}${row.extraName}${row.freeQty > 0 ? ` (${row.freeQty} gratis)` : ''}`);
+    names.push(label);
     groups.set(key, names);
     groupsByItem.set(row.orderItemId, groups);
   }
   const altsByItem = new Map(altRows.map((r) => [
     r.id,
-    Array.isArray(r.selectedAlternatives) ? r.selectedAlternatives.map((a) => a?.name).filter(Boolean) as string[] : [],
+    Array.isArray(r.selectedAlternatives)
+      ? (r.selectedAlternatives as { name?: string; extraPrice?: number }[]).filter((a) => Boolean(a?.name))
+      : [],
   ]));
 
   for (const itemId of itemIds) {
+    const extras: ReceiptLineExtra[] = [...(extrasByItem.get(itemId) ?? [])];
+    const alts = altsByItem.get(itemId) ?? [];
+    for (const alt of alts) {
+      extras.push({ label: alt.name!, totalPrice: Number(alt.extraPrice ?? 0) });
+    }
     const parts = [...(groupsByItem.get(itemId) ?? new Map<string, string[]>())]
       .map(([group, names]) => (group ? `${group}: ${names.join(', ')}` : names.join(', ')));
-    parts.push(...(altsByItem.get(itemId) ?? []));
-    if (parts.length) result.set(itemId, parts.join(' · '));
+    parts.push(...alts.map((a) => a.name!));
+    if (extras.length || parts.length) {
+      result.set(itemId, {
+        extras,
+        alternativesDesc: parts.length ? parts.join(' / ') : null,
+      });
+    }
   }
   return result;
 }
@@ -2196,6 +2225,7 @@ export async function getDocumentReceipt(id: number, userId?: number) {
   const receiptItems = receiptItemIds.length
     ? await db.select({
         id: orderItems.id,
+        quantity: orderItems.quantity,
         taxSnapshot: orderItems.taxSnapshot,
         discountAmount: orderItems.discountAmount,
         discountScope: orderItems.discountScope,
@@ -2205,18 +2235,26 @@ export async function getDocumentReceipt(id: number, userId?: number) {
   const receiptItemById = new Map(receiptItems.map((r) => [r.id, r]));
 
   // Nota de venta (documento interno, no va a SUNAT): cada producto muestra los extras que eligió
-  // el cliente, agrupados como en la comanda ("Salsa: Fudge, Chocolate"). Boleta y factura no
-  // cambian: su representación impresa debe coincidir con la descripción enviada en el XML.
-  const extrasDescByItemId = doc.documentType === 'nota_de_venta'
-    ? await loadOrderItemExtrasDesc(receiptItemIds)
-    : new Map<number, string>();
+  // el cliente en el mismo orden y formato que la precuenta (uno por línea con su importe).
+  // Boleta y factura no cambian: su representación impresa debe coincidir con lo enviado en el XML.
+  const extrasByItemId = doc.documentType === 'nota_de_venta'
+    ? await loadOrderItemExtras(receiptItemIds)
+    : new Map<number, OrderItemExtrasLoaded>();
 
   const lines = rawLines.map((l) => {
     const oi = l.orderItemId != null ? receiptItemById.get(l.orderItemId) : undefined;
+    const loaded = l.orderItemId != null ? extrasByItemId.get(l.orderItemId) : undefined;
+    const ratio = oi && oi.quantity > 0 && l.quantity !== oi.quantity ? l.quantity / oi.quantity : 1;
+    const extras = loaded?.extras.length
+      ? loaded.extras.map((ex) => ({
+          label: ex.label,
+          totalPrice: ratio === 1 ? ex.totalPrice : roundMoney(ex.totalPrice * ratio),
+        }))
+      : undefined;
     return {
       ...l,
-      alternativesDesc: l.alternativesDesc
-        ?? (l.orderItemId != null ? extrasDescByItemId.get(l.orderItemId) ?? null : null),
+      alternativesDesc: l.alternativesDesc ?? loaded?.alternativesDesc ?? null,
+      ...(extras ? { extras } : {}),
       taxes: (oi?.taxSnapshot as TaxSnapshotEntry[] | null) ?? null,
       discountAmount: oi?.discountAmount ?? '0.00',
       discountScope: oi?.discountScope ?? null,
