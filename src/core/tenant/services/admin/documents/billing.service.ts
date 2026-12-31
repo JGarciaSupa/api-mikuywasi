@@ -3327,6 +3327,8 @@ export interface CreateNotaCreditoExternaInput {
   gravadas: number;
   igv: number;
   total: number;
+  /** Tasa de IGV del comprobante original (18, 15, 10.5…). Opcional: si falta se deduce de igv / gravadas. */
+  porcentajeIgv?: number;
   detalles: {
     codigo: string;
     descripcion: string;
@@ -3337,10 +3339,84 @@ export interface CreateNotaCreditoExternaInput {
   }[];
 }
 
+// Busca el comprobante afectado en este tenant ("F001-00000001", "F001-1"…) para usar su
+// tasa y no superar su saldo. Si no está (comprobante emitido fuera del sistema) devuelve null.
+async function findReferencedDocumentByNumber(db: ReturnType<typeof getTenantDb>, tipo: '01' | '03', numero: string) {
+  const [rawSerie, rawNum] = numero.trim().toUpperCase().split('-');
+  const correlativo = parseInt(rawNum ?? '', 10);
+  if (!rawSerie || isNaN(correlativo)) return null;
+  const documentType = tipo === '01' ? 'factura' : 'boleta';
+  const candidates = await db
+    .select()
+    .from(billingDocuments)
+    .where(and(eq(billingDocuments.series, rawSerie), sql`${billingDocuments.documentType} = ${documentType}`));
+  return candidates.find((d) => parseInt(d.documentNumber.split('-')[1] ?? '', 10) === correlativo) ?? null;
+}
+
+// Tasa principal de IGV de un comprobante guardado: la del desglose congelado de sus ítems
+// (order_items.tax_snapshot) y, si no hay, la tasa registrada en el documento.
+async function resolveStoredDocumentRate(db: ReturnType<typeof getTenantDb>, doc: typeof billingDocuments.$inferSelect): Promise<number | null> {
+  const rows = await db
+    .select({ taxSnapshot: orderItems.taxSnapshot })
+    .from(billingDocumentLines)
+    .innerJoin(orderItems, eq(orderItems.id, billingDocumentLines.orderItemId))
+    .where(eq(billingDocumentLines.documentId, doc.id));
+  for (const row of rows) {
+    const snapshot = (row.taxSnapshot ?? null) as { key: string; rate: number | string; isActive?: boolean; calculationType?: string }[] | null;
+    if (!snapshot?.length) continue;
+    const main = snapshot.find((t) => t.key === 'impuesto_1' && t.isActive !== false)
+      ?? snapshot.find((t) => t.isActive !== false && t.calculationType !== 'fixed' && t.key !== 'icbper' && t.key !== 'recargo_consumo');
+    if (main) return toNum(main.rate);
+  }
+  const stored = toNum(doc.taxRate);
+  return stored > 0 ? stored : null;
+}
+
+const sameRate = (a: number, b: number) => Math.abs(a - b) < 0.01;
+
 export async function emitirNotaCreditoExterna(input: CreateNotaCreditoExternaInput) {
   const db = getTenantDb();
   if (!input.branchId) throw new Error('Se requiere seleccionar una sucursal con facturador configurado');
   const { ruc, anexo } = await resolveFacturadorConfig(db, input.branchId);
+
+  // Tasa de IGV: la NC lleva la tasa del comprobante que corrige (18%, 15% en 2027, 10.5% en 2026…),
+  // no la vigente hoy. Antes se enviaba 18 fijo.
+  const declaredRate = input.porcentajeIgv !== undefined && input.porcentajeIgv !== null ? Number(input.porcentajeIgv) : null;
+  if (declaredRate !== null && (!Number.isFinite(declaredRate) || declaredRate <= 0 || declaredRate > 100)) {
+    throw new Error('La tasa de IGV del comprobante original no es válida');
+  }
+  const inferredRate = input.gravadas > 0 && input.igv > 0 ? Math.round((input.igv / input.gravadas) * 1000) / 10 : null;
+  let rate = declaredRate ?? inferredRate;
+
+  const original = await findReferencedDocumentByNumber(db, input.docAfectadoTipo, input.docAfectadoNumero);
+  if (original) {
+    // El comprobante está en el sistema: se usa su tasa y la NC no puede superar lo que queda por acreditar
+    const originalRate = await resolveStoredDocumentRate(db, original);
+    if (originalRate !== null) {
+      if (rate !== null && !sameRate(rate, originalRate)) {
+        throw new Error(`El comprobante ${original.documentNumber} se emitió con IGV ${originalRate}%: elige esa tasa en la nota de crédito`);
+      }
+      rate = originalRate;
+    }
+    const [credited] = await db
+      .select({ total: sql<string>`coalesce(sum(${billingDocuments.total}), 0)` })
+      .from(billingDocuments)
+      .where(and(
+        eq(billingDocuments.referencedDocumentId, original.id),
+        sql`${billingDocuments.documentType} = 'nota_de_credito'`,
+        sql`${billingDocuments.status} != 'voided'`,
+      ));
+    const available = roundMoney(toNum(original.total) - toNum(credited?.total));
+    if (roundMoney(input.total) > available) {
+      throw new Error(
+        `La nota de crédito (${roundMoney(input.total).toFixed(2)}) supera el saldo del comprobante ${original.documentNumber} (${available.toFixed(2)}). SUNAT la rechazaría.`,
+      );
+    }
+  }
+
+  if (rate === null) {
+    throw new Error('Indica la tasa de IGV del comprobante original (18%, 15% o 10.5%)');
+  }
 
   const detalles = input.detalles.map((d) => ({
     codigo: d.codigo,
@@ -3350,7 +3426,7 @@ export async function emitirNotaCreditoExterna(input: CreateNotaCreditoExternaIn
     valor_unitario: roundMoney(d.valorUnitario),
     valor_venta: roundMoney(d.valorUnitario * d.cantidad),
     base_igv: roundMoney(d.valorUnitario * d.cantidad),
-    porcentaje_igv: 18,
+    porcentaje_igv: rate,
     igv: roundMoney(d.igv),
     tipo_afectacion: '10',
     total_impuestos: roundMoney(d.igv),
