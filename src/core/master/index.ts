@@ -16,6 +16,7 @@ import activationsRoutes from './routes/activations.routes';
 import tableStatusesRoutes from './routes/table-statuses.routes';
 import prdSyncRoutes from './routes/prd-sync.routes';
 import deployRoutes from './routes/deploy.routes';
+import announcementsRoutes from './routes/announcements.routes';
 
 const master = new Hono();
 
@@ -36,6 +37,7 @@ master.route('/activations', activationsRoutes); // Catálogo global de activaci
 master.route('/table-statuses', tableStatusesRoutes); // Catálogo global de estados de mesas
 master.route('/prd-sync', prdSyncRoutes);       // Solo QAS: actualizar/clonar tenants desde PRD
 master.route('/deploy', deployRoutes);          // Estado del despliegue y reintento de sus pasos
+master.route('/announcements', announcementsRoutes); // Avisos de plataforma (franja superior del admin)
 
 
 

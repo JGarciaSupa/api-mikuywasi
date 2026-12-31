@@ -545,3 +545,33 @@ export const deployTasks = pgTable('deploy_tasks', {
   startedAt: timestamp('started_at', { withTimezone: true }).defaultNow(),
   finishedAt: timestamp('finished_at', { withTimezone: true }),
 });
+
+// ==========================================
+// 📢 AVISOS DE PLATAFORMA
+// ==========================================
+// Mensajes que el Super Admin publica en la franja superior del admin de los restaurantes
+// (mantenimientos, mejoras, cambios de SUNAT). startsAt NULL = desde ya; endsAt NULL = indefinido.
+// audience 'selected' → solo los tenants de platform_announcement_tenants.
+export const platformAnnouncements = pgTable('platform_announcements', {
+  id: serial('id').primaryKey(),
+  title: varchar('title', { length: 120 }).notNull(),
+  message: text('message').notNull(),
+  severity: varchar('severity', { length: 20, enum: ['info', 'warning', 'critical'] as const }).default('info').notNull(),
+  audience: varchar('audience', { length: 20, enum: ['all', 'selected'] as const }).default('all').notNull(),
+  startsAt: timestamp('starts_at', { withTimezone: true }),
+  endsAt: timestamp('ends_at', { withTimezone: true }),
+  isActive: boolean('is_active').default(true).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  activeIdx: index('platform_announcements_active_idx').on(table.isActive),
+}));
+
+export const platformAnnouncementTenants = pgTable('platform_announcement_tenants', {
+  id: serial('id').primaryKey(),
+  announcementId: integer('announcement_id').references(() => platformAnnouncements.id, { onDelete: 'cascade' }).notNull(),
+  tenantId: integer('tenant_id').references(() => tenants.id, { onDelete: 'cascade' }).notNull(),
+}, (table) => ({
+  announcementTenantUnique: uniqueIndex('platform_announcement_tenants_announcement_tenant_idx').on(table.announcementId, table.tenantId),
+  tenantIdx: index('platform_announcement_tenants_tenant_idx').on(table.tenantId),
+}));
