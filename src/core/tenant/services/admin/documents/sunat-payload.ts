@@ -76,6 +76,40 @@ export function buildSunatDetalle(l: SunatLineSource, codigo: string, fallbackRa
   };
 }
 
+/**
+ * SUNAT rechaza (3462) un comprobante con tasas de IGV distintas entre sus líneas gravadas.
+ * Pasa cuando la sucursal cambia su tasa con pedidos abiertos: cada producto conserva la tasa
+ * con la que se pidió. Se compara la misma tasa que envía `buildSunatDetalle`; las líneas
+ * exoneradas no cuentan.
+ */
+export function assertSingleIgvRate(
+  lines: (SunatLineSource & { orderItemId?: number | null })[],
+  fallbackRate: number,
+) {
+  const namesByRate = new Map<number, Set<string>>();
+  for (const l of lines) {
+    if (l.tipoAfectacion !== '10') continue;
+    const rate = roundMoney(lineAmounts(l).mainRate ?? fallbackRate);
+    namesByRate.set(rate, (namesByRate.get(rate) ?? new Set<string>()).add(l.productName));
+  }
+  if (namesByRate.size <= 1) return;
+
+  const rates = [...namesByRate.entries()].sort(([a], [b]) => a - b);
+  // Cuenta por monto: sus líneas son conceptos genéricos, no productos que se puedan separar
+  const byProducts = lines.some((l) => l.orderItemId != null);
+  const detail = rates
+    .map(([rate, names]) => {
+      if (!byProducts) return `${rate}%`;
+      const list = [...names];
+      return `${rate}%: ${list.slice(0, 5).join(', ')}${list.length > 5 ? ` y ${list.length - 5} más` : ''}`;
+    })
+    .join(byProducts ? '; ' : ' y ');
+  throw new Error(
+    `El comprobante debe tener una sola tasa de IGV: SUNAT rechaza las tasas mezcladas (3462). `
+    + `Este pedido tiene ${detail}. Divide la cuenta por productos, una por cada tasa, y emite un comprobante de cada una.`,
+  );
+}
+
 function sumLines(lines: SunatLineSource[], fn: (l: SunatLineSource, a: ReturnType<typeof lineAmounts>) => number) {
   return roundMoney(lines.reduce((acc, l) => acc + fn(l, lineAmounts(l)), 0));
 }

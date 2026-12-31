@@ -49,7 +49,7 @@ import {
 } from './billing-series.service';
 import { createCourtesyDocument, revertOrderCourtesy, revertSplitCourtesy, issuedCourtesyDocumentIds } from './courtesy.service';
 import { type TaxConfig, type TaxSnapshotEntry, DEFAULT_BRANCH_TAXES, aggregateTaxBreakdown, isFixedTax, isServiceChargeTax, resolveLineTaxes, resolveTipoAfectacion } from '../../shared/taxes.service';
-import { buildSunatCargos, buildSunatDetalle, buildSunatTotales } from './sunat-payload';
+import { assertSingleIgvRate, buildSunatCargos, buildSunatDetalle, buildSunatTotales } from './sunat-payload';
 import { getOrderAppliedAdvances } from './advances.service';
 import {
   createReceivable,
@@ -846,13 +846,24 @@ export async function preflightDocument(input: PreflightDocumentInput) {
   }
 
   let hasBillableAmountSplit = false;
+  let amountSplit: typeof orderSplits.$inferSelect | null = null;
   if (billableItems.length === 0 && input.splitId != null) {
-    const [split] = await db.select({ total: orderSplits.total }).from(orderSplits).where(eq(orderSplits.id, input.splitId));
+    const [split] = await db.select().from(orderSplits).where(eq(orderSplits.id, input.splitId));
     hasBillableAmountSplit = Boolean(split && toNum(split.total) > 0);
+    if (split && hasBillableAmountSplit) amountSplit = split;
   }
 
   if (billableItems.length === 0 && !hasBillableAmountSplit) {
     throw new Error('El pedido no tiene productos válidos para emitir un comprobante (o todos fueron anulados)');
+  }
+
+  // Tasas de IGV mezcladas (SUNAT 3462): avisar antes de cobrar
+  if (series.isActiveFacturacion && (input.documentType === 'factura' || input.documentType === 'boleta')) {
+    const taxRate = toNum(resolvedSeries.taxRate);
+    const lineCalcs = amountSplit
+      ? await resolveAmountSplitLineCalcs(db, amountSplit, taxRate)
+      : billableItems.map((oi) => resolveLineCalc(oi, resolvedSeries.priceInclTax, taxRate));
+    assertSingleIgvRate(lineCalcs, resolveDocumentTaxRate(lineCalcs, taxRate));
   }
 
   return {
@@ -1070,6 +1081,7 @@ export async function createDocument(input: CreateDocumentInput) {
     // (ej. 0010, E001) con envío SUNAT activo, frenar antes de quemar correlativo.
     if (series.isActiveFacturacion && (input.documentType === 'factura' || input.documentType === 'boleta')) {
       validateElectronicSeries(input.documentType, series.series);
+      assertSingleIgvRate(lineCalcs, documentTaxRate);
     }
 
     const sequential = series.lastSequential + 1;
